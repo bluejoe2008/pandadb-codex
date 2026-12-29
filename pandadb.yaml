@@ -1,0 +1,20 @@
+storage:
+  path: data
+  max_blob_bytes: 33554432
+
+bolt:
+  host: 127.0.0.1
+  port: 7687
+
+recognition:
+  python: .venv/bin/python
+  detector: models/face_detection_yunet_2023mar.onnx
+  recognizer: models/face_recognition_sface_2021dec.onnx
+
+schema:
+  relationships:
+    - name: DEPICTS
+      from: Photo.image
+      to: Person.portrait
+      rule: face_match
+      threshold: 0.363

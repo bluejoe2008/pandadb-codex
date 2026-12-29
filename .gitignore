@@ -1,0 +1,8 @@
+.bsp/
+.metals/
+target/
+.venv/
+__pycache__/
+models/
+data/
+*.log
