@@ -4,6 +4,7 @@ ThisBuild / version := "0.1.0-SNAPSHOT"
 
 name := "pandadb"
 Compile / mainClass := Some("pandadb.Main")
+Compile / run / fork := true
 
 libraryDependencies ++= Seq(
   "org.rocksdb" % "rocksdbjni" % "9.11.2",

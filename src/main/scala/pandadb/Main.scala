@@ -31,7 +31,8 @@ object Main:
           val loopback = config.bolt.host.getHostAddress
           val host = if loopback.contains(":") then s"[$loopback]" else loopback
           println(s"PandaDB listening on bolt://$host:${server.port}")
-          shutdown.await()
+          try shutdown.await()
+          catch case _: InterruptedException => ()
         }
       }
     finally
