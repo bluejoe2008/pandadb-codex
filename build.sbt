@@ -11,6 +11,9 @@ libraryDependencies ++= Seq(
   "org.scala-lang.modules" %% "scala-parser-combinators" % "2.4.0",
   "org.yaml" % "snakeyaml" % "2.4",
   "org.neo4j.driver" % "neo4j-java-driver" % "5.28.8",
+  "org.apache.httpcomponents.client5" % "httpclient5" % "5.7",
+  "org.jline" % "jline-reader" % "3.27.1",
+  "org.jline" % "jline-terminal-jni" % "3.27.1",
   "org.scalameta" %% "munit" % "1.0.4" % Test
 )
 

@@ -1,6 +1,8 @@
 """Exercise a cold, scoped match with two public images duplicated as load fixtures."""
 import argparse
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 from uuid import uuid4
 
@@ -28,26 +30,18 @@ def image(url):
     return cv2.resize(decoded, (320, 320))
 
 
-def jpeg(data):
-    ok, encoded = cv2.imencode(".jpg", data)
-    if not ok:
+def jpeg(path, data):
+    if not cv2.imwrite(str(path), data):
         raise ValueError("JPEG encoding failed")
-    return {"$type": "BLOB", "content": encoded.tobytes(), "mimeType": "image/jpeg"}
+    return path.resolve().as_uri()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--uri", default="bolt://127.0.0.1:7687")
-    parser.add_argument("--size", type=int, default=1000)
-    args = parser.parse_args()
-    if args.size < 2:
-        parser.error("--size must be at least 2")
-
+def verify(args, directory):
     left = image(ASTRONAUT)
     right = image(HOPPER)
-    portrait = jpeg(left)
-    other = jpeg(right)
-    group = jpeg(cv2.hconcat([left, right]))
+    portrait = jpeg(directory / "portrait.jpg", left)
+    other = jpeg(directory / "other.jpg", right)
+    group = jpeg(directory / "meeting.jpg", cv2.hconcat([left, right]))
 
     run = str(uuid4())
     prefix = run + ":"
@@ -57,14 +51,14 @@ def main():
             batch = [{"id": prefix + str(i), "portrait": portrait if i == 0 else other}
                      for i in range(offset, min(offset + 100, args.size))]
             session.run(
-                "UNWIND $rows AS row CREATE (:Person {id:row.id, portrait:row.portrait, run:$run})",
+                "UNWIND $rows AS row CREATE (:Person {id:row.id, portrait:blob(row.portrait), run:$run})",
                 rows=batch, run=run,
             ).consume()
         for offset in range(0, args.size, 100):
             batch = [{"id": prefix + str(i), "image": group if i == 0 else other}
                      for i in range(offset, min(offset + 100, args.size))]
             session.run(
-                "UNWIND $rows AS row CREATE (:Photo {id:row.id, image:row.image, run:$run})",
+                "UNWIND $rows AS row CREATE (:Event {id:row.id, image:blob(row.image), run:$run})",
                 rows=batch, run=run,
             ).consume()
         session.run(
@@ -81,7 +75,7 @@ def main():
         loaded = time.perf_counter()
         matches = session.run(
             """
-            MATCH (:Photo {id:$id})-[:DEPICTS]->(p:Person)
+            MATCH (:Event {id:$id})-[:DEPICTS]->(p:Person)
                   -[:WORKS_AT]->(:Organization {id:$office})
             RETURN DISTINCT p.id AS person
             """,
@@ -92,15 +86,31 @@ def main():
         # matches. The accompanying absence test uses only the second portrait.
         assert set(matches) == {prefix + str(i) for i in range(min(30, args.size))}
         exists_query = """
-            MATCH (a:Photo {id:$photo}), (p:Person {id:$person})
+            MATCH (a:Event {id:$event}), (p:Person {id:$person})
             RETURN EXISTS { MATCH (a)-[:DEPICTS]->(p) } AS appears
         """
-        assert session.run(exists_query, photo=prefix + "0", person=prefix + "0").single()["appears"]
-        assert not session.run(exists_query, photo=prefix + "1", person=prefix + "0").single()["appears"]
-        print(f"{args.size} people + {args.size} photos; {len(matches)} scoped matches")
+        assert session.run(exists_query, event=prefix + "0", person=prefix + "0").single()["appears"]
+        assert not session.run(exists_query, event=prefix + "1", person=prefix + "0").single()["appears"]
+        print(f"{args.size} people + {args.size} events; {len(matches)} scoped matches")
         print(f"Load: {loaded - start:.3f}s; first scoped query: {matched - loaded:.3f}s")
         print(f"From initial insert through first result: {matched - start:.3f}s")
         print("Positive and negative queries passed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--uri", default="bolt://127.0.0.1:7687")
+    parser.add_argument("--size", type=int, default=1000)
+    parser.add_argument(
+        "--imports", type=Path, default=Path(__file__).resolve().parents[1] / "blob-import",
+        help="A directory allowed by the server's blob_sources.allowed_file_paths",
+    )
+    args = parser.parse_args()
+    if args.size < 2:
+        parser.error("--size must be at least 2")
+    args.imports.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="meeting-", dir=args.imports) as directory:
+        verify(args, Path(directory))
 
 
 if __name__ == "__main__":

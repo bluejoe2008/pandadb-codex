@@ -13,7 +13,8 @@ private[pandadb] final case class BoltConfig(
     host: InetAddress, port: Int, user: Option[String] = None, password: Option[String] = None
 )
 private[pandadb] final case class Configuration(
-    directory: Path, maxBlobBytes: Int, bolt: BoltConfig, rules: Vector[RelationRule], face: Option[FaceConfig]
+    directory: Path, maxBlobBytes: Int, bolt: BoltConfig, rules: Vector[RelationRule],
+    face: Option[FaceConfig], blobSources: BlobSources
 )
 
 private[pandadb] object Configuration:
@@ -48,9 +49,27 @@ private[pandadb] object Configuration:
       case Array(label, property) if label.nonEmpty && property.nonEmpty => Endpoint(label, property)
       case _ => throw IllegalArgumentException("relationship endpoints use Label.property")
 
-    fields(root, Set("storage", "bolt", "recognition", "schema"), "root")
+    fields(root, Set("storage", "bolt", "recognition", "schema", "blob_sources"), "root")
     val storage = optional(root, "storage")
     fields(storage, Set("path", "max_blob_bytes"), "storage")
+    val storageDirectory = relative(text(storage, "path", Some("data")))
+    val sources = optional(root, "blob_sources")
+    fields(sources, Set("import_dir", "allowed_file_paths", "http_origins"), "blob_sources")
+    val importDirectory = relative(text(sources, "import_dir", Some("blob-import")))
+    val allowedFilePaths = sources.get("allowed_file_paths").map {
+      case list: java.util.List[?] => list.asScala.iterator.map {
+        case path: String if path.nonEmpty => relative(path)
+        case _ => throw IllegalArgumentException("blob_sources.allowed_file_paths must contain nonempty paths")
+      }.toVector
+      case _ => throw IllegalArgumentException("blob_sources.allowed_file_paths must be a list")
+    }.getOrElse(Vector(importDirectory))
+    val httpOrigins = sources.get("http_origins").map {
+      case list: java.util.List[?] => list.asScala.iterator.map {
+        case origin: String => BlobOrigin.parse(origin)
+        case _ => throw IllegalArgumentException("blob_sources.http_origins must contain URL strings")
+      }.toSet
+      case _ => throw IllegalArgumentException("blob_sources.http_origins must be a list")
+    }.getOrElse(Set.empty)
     val bolt = optional(root, "bolt")
     fields(bolt, Set("host", "port", "user", "password_env"), "bolt")
     val host = InetAddress.getByName(text(bolt, "host", Some("127.0.0.1")))
@@ -90,11 +109,12 @@ private[pandadb] object Configuration:
     require(rules.isEmpty || face.nonEmpty, "face_match requires recognition configuration")
 
     Configuration(
-      relative(text(storage, "path", Some("data"))),
+      storageDirectory,
       integer(storage, "max_blob_bytes", 32 * 1024 * 1024, 1, 60 * 1024 * 1024),
       BoltConfig(host, integer(bolt, "port", 7687, 0, 65535), user, password),
       rules,
-      face
+      face,
+      BlobSources(importDirectory, allowedFilePaths, httpOrigins, Some(storageDirectory))
     )
 
   private def section(value: Any, name: String): Map[String, Any] = value match

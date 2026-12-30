@@ -11,7 +11,8 @@ private[pandadb] final case class QueryResult(
     plan: Option[Map[String, Any]] = None
 )
 
-private[pandadb] final class QueryEngine(relations: DerivedRelations):
+private[pandadb] final class QueryEngine(relations: DerivedRelations, sources: BlobSources = BlobSources()):
+  private val blobLoader = new BlobLoader(sources)
   def parse(query: String): Statement = Cypher.parseStatement(query)
 
   def execute(tx: Storage#Tx, statement: Statement, params: Map[String, Any]): QueryResult =
@@ -146,7 +147,7 @@ private[pandadb] final class QueryEngine(relations: DerivedRelations):
       case Expr.Property(base, name) => evaluate(base, row) match
         case node: Node => nodeProps(node).getOrElse(name, null)
         case edge: Edge => edgeProps(edge).getOrElse(name, null)
-        case blob: BlobRef => blob.metadata.getOrElse(name, null)
+        case blob: ResolvedBlob => blob.metadata.getOrElse(name, null)
         case map: Map[?, ?] => map.asInstanceOf[Map[String, Any]].getOrElse(name, null)
         case null => null
         case _ => throw IllegalArgumentException("property access requires a graph element or map")
@@ -169,6 +170,20 @@ private[pandadb] final class QueryEngine(relations: DerivedRelations):
             if b.contains(true) then true
             else if a.contains(false) && b.contains(false) then false else null
       case Expr.Binary(left, op, right) => comparison(evaluate(left, row), op, evaluate(right, row))
+      case Expr.Function("blob", Vector(value)) => evaluate(value, row) match
+        case location: String => blobLoader.load(location, tx.blobSizeLimit)
+        case null => null
+        case _ => throw IllegalArgumentException("blob() expects a path or URL string")
+      case Expr.Function("blob", Vector(mime, bytes)) =>
+        (evaluate(mime, row), evaluate(bytes, row)) match
+          case (null, _) | (_, null) => null
+          case (mimeType: String, content: Array[Byte]) =>
+            require(BlobValue.isMimeType(mimeType), "invalid BLOB MIME type")
+            require(content.length <= tx.blobSizeLimit, "BLOB exceeds configured size limit")
+            BlobContent(content, mimeType)
+          case _ => throw IllegalArgumentException("blob() expects a MIME type string and a byte array")
+      case Expr.Function("blob", _) =>
+        throw IllegalArgumentException("blob() expects a path, URL or a MIME type and bytes")
       case Expr.Function("id", Vector(value)) => evaluate(value, row) match
         case element: GraphElement => element.id
         case null => null
@@ -287,6 +302,8 @@ private[pandadb] final class QueryEngine(relations: DerivedRelations):
         PackStream.Structure(0x52, Vector(edge.id, edge.from, edge.to, edge.kind, props))
       case blob: BlobRef =>
         if includeContent then blob.metadata.updated("content", tx.blob(blob)) else blob.metadata
+      case blob: BlobContent =>
+        if includeContent then blob.metadata.updated("content", blob.content) else blob.metadata
       case list: Vector[?] => list.map(external(_, includeContent))
       case map: Map[?, ?] => map.asInstanceOf[Map[String, Any]].map((key, item) => key -> external(item, includeContent))
       case other => other

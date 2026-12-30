@@ -1,18 +1,15 @@
 """Insert original photographs, then query a derived relationship over Bolt."""
 import argparse
-import mimetypes
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from neo4j import GraphDatabase
 
 
-def blob(path):
-    media_type, _ = mimetypes.guess_type(path)
-    if not media_type or not media_type.startswith("image/"):
-        raise ValueError(f"Expected a supported image file: {path}")
-    return {"$type": "BLOB", "content": path.read_bytes(), "mimeType": media_type}
+def image_url(value):
+    return value if urlsplit(value).scheme else Path(value).resolve().as_uri()
 
 
 def connect(uri):
@@ -23,46 +20,46 @@ def connect(uri):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("portrait", type=Path)
-    parser.add_argument("meeting_photo", type=Path)
+    parser.add_argument("portrait", type=image_url, help="Reference image URL or server-readable path")
+    parser.add_argument("meeting_photo", type=image_url, help="Meeting photo URL or server-readable path")
     parser.add_argument("--name", default="张敏")
     parser.add_argument("--uri", default="bolt://127.0.0.1:7687")
     args = parser.parse_args()
     person = f"person-{uuid4()}"
-    photo = f"photo-{uuid4()}"
+    event = f"event-{uuid4()}"
     organization = f"office-{uuid4()}"
 
     with connect(args.uri) as driver, driver.session() as session:
         session.run(
             """
-            CREATE (p:Person {id:$person, name:$name, portrait:$portrait})
+            CREATE (p:Person {id:$person, name:$name, portrait:blob($portrait)})
                    -[:WORKS_AT]->(:Organization {id:$organization}),
-                   (:Photo {id:$photo, image:$image})
+                   (:Event {id:$event, image:blob($image)})
             """,
             person=person,
             name=args.name,
-            portrait=blob(args.portrait),
+            portrait=args.portrait,
             organization=organization,
-            photo=photo,
-            image=blob(args.meeting_photo),
+            event=event,
+            image=args.meeting_photo,
         ).consume()
         record = session.run(
             """
-            MATCH (a:Photo {id:$photo}), (p:Person {id:$person})
+            MATCH (a:Event {id:$event}), (p:Person {id:$person})
             RETURN p.name AS name,
                    EXISTS { MATCH (a)-[:DEPICTS]->(p) } AS appears
             """,
-            photo=photo,
+            event=event,
             person=person,
         ).single()
         print(record.data())
         names = session.run(
             """
-            MATCH (:Photo {id:$photo})-[:DEPICTS]->(p:Person)
+            MATCH (:Event {id:$event})-[:DEPICTS]->(p:Person)
                   -[:WORKS_AT]->(:Organization {id:$organization})
             RETURN DISTINCT p.name AS name
             """,
-            photo=photo,
+            event=event,
             organization=organization,
         ).value()
         print({"organizationMatches": names})

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if (( $# > 1 )); then
+  printf '%s\n' 'Usage: pandadb-shell [BOLT_URI]' >&2
+  exit 2
+fi
+export PANDADB_URI="${1:-${PANDADB_URI:-bolt://127.0.0.1:7687}}"
+cd -- "$(dirname -- "$0")/.."
+if ! build_output=$(sbt -batch -Dsbt.log.noformat=true -Dsbt.override.build.repos=true \
+  -Dsbt.repository.config=project/repositories compile 'export Runtime / fullClasspath' </dev/null 2>&1); then
+  printf '%s\n' "$build_output" >&2
+  exit 1
+fi
+classpath=$(printf '%s\n' "$build_output" | awk '/^\/.*\/classes(:|$)/ { print; exit }')
+if [[ -z "$classpath" ]]; then
+  printf '%s\n' "$build_output" >&2
+  exit 1
+fi
+if [[ -n "${JAVA_HOME:-}" ]]; then
+  exec "$JAVA_HOME/bin/java" -cp "$classpath" pandadb.Main shell
+fi
+exec java -cp "$classpath" pandadb.Main shell

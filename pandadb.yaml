@@ -2,6 +2,12 @@ storage:
   path: data
   max_blob_bytes: 33554432
 
+blob_sources:
+  import_dir: blob-import
+  http_origins:
+    - http://127.0.0.1:8000
+    - http://127.0.0.1:8890
+
 bolt:
   host: 127.0.0.1
   port: 7687
@@ -14,7 +20,7 @@ recognition:
 schema:
   relationships:
     - name: DEPICTS
-      from: Photo.image
+      from: Event.image
       to: Person.portrait
       rule: face_match
       threshold: 0.363

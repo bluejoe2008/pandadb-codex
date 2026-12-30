@@ -17,9 +17,6 @@ private[pandadb] final case class Node(id: Long, labels: Vector[String], propert
 private[pandadb] final case class Edge(
     id: Long, from: Long, to: Long, kind: String, properties: Map[String, Any], derived: Boolean = false
 ) extends GraphElement
-private[pandadb] final case class BlobRef(id: String, mimeType: String, size: Int):
-  def metadata: Map[String, Any] = Map("$type" -> "BLOB", "mimeType" -> mimeType, "size" -> size)
-
 private[pandadb] final class Storage(directory: Path, maxBlobBytes: Int) extends AutoCloseable:
   RocksDB.loadLibrary()
   Files.createDirectories(directory)
@@ -75,6 +72,8 @@ private[pandadb] final class Storage(directory: Path, maxBlobBytes: Int) extends
     private val featureMemo = mutable.Map.empty[String, Vector[Vector[Double]]]
     private var closed = false
     private var committed = false
+
+    def blobSizeLimit: Int = maxBlobBytes
 
     private def get(column: String, key: String): Option[Array[Byte]] =
       changes.get(column).flatMap(_.get(key)).getOrElse {
@@ -238,12 +237,7 @@ private[pandadb] final class Storage(directory: Path, maxBlobBytes: Int) extends
       values.collect { case (key, value) if value != null => key -> storable(value) }
 
     private def storable(value: Any): Any = value match
-      case m: Map[?, ?] if m.asInstanceOf[Map[String, Any]].get("$type").contains("BLOB") =>
-        val fields = m.asInstanceOf[Map[String, Any]]
-        require(fields.keySet == Set("$type", "content", "mimeType"), "BLOB requires content and mimeType")
-        (fields("content"), fields("mimeType")) match
-          case (data: Array[Byte], mime: String) => putBlob(data, mime)
-          case _ => throw IllegalArgumentException("BLOB content must be bytes and mimeType a string")
+      case loaded: BlobContent => putBlob(loaded.content, loaded.mimeType)
       case scalar: (String | Boolean | Long | Double | BlobRef | Array[Byte]) => scalar
       case list: Vector[?] =>
         require(list.forall {
@@ -256,7 +250,7 @@ private[pandadb] final class Storage(directory: Path, maxBlobBytes: Int) extends
     private val chunkSize = 1024 * 1024
 
     private def putBlob(data: Array[Byte], mime: String): BlobRef =
-      require(mime.matches("[A-Za-z0-9][A-Za-z0-9.+_-]*/[A-Za-z0-9][A-Za-z0-9.+_-]*"), "invalid BLOB MIME type")
+      require(BlobValue.isMimeType(mime), "invalid BLOB MIME type")
       require(data.length <= maxBlobBytes, "BLOB exceeds configured size limit")
       val id = UUID.randomUUID().toString
       val ref = BlobRef(id, mime, data.length)
