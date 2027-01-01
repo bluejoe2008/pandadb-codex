@@ -6,25 +6,25 @@ CREATE
   (review1:Event {
     id: 'repo-event-demo-review-1', demoId: 'repo-event-demo',
     name: '参加NDBC2020',
-    photoFile: 'photo1.jpg', image: blob('https://pandadb.conodata.cn/assets/photo-demo/photo1.jpg')
+    photoFile: 'photo1.jpg', image: IMAGE.load('https://pandadb.conodata.cn/assets/photo-demo/photo1.jpg')
   }),
   (:Event {
     id: 'repo-event-demo-review-2', demoId: 'repo-event-demo',
     name: '技术研讨课',
-    photoFile: 'photo2.jpg', image: blob('https://pandadb.conodata.cn/assets/photo-demo/photo2.jpg')
+    photoFile: 'photo2.jpg', image: IMAGE.load('https://pandadb.conodata.cn/assets/photo-demo/photo2.jpg')
   }),
   (:Event {
     id: 'repo-event-demo-exchange', demoId: 'repo-event-demo',
     name: '技术小组合影',
-    photoFile: 'photo5.jpg', image: blob('https://pandadb.conodata.cn/assets/photo-demo/photo5.jpg')
+    photoFile: 'photo5.jpg', image: IMAGE.load('https://pandadb.conodata.cn/assets/photo-demo/photo5.jpg')
   }),
   (p01:Person {
     id: 'repo-event-demo-p01', demoId: 'repo-event-demo',
-    name: 'bluejoe', portrait: blob('https://pandadb.conodata.cn/assets/photo-demo/photo3.jpg')
+    name: 'bluejoe', portrait: IMAGE.load('https://pandadb.conodata.cn/assets/photo-demo/photo3.jpg')
   }),
   (p02:Person {
     id: 'repo-event-demo-p02', demoId: 'repo-event-demo',
-    name: 'zihao', portrait: blob('https://pandadb.conodata.cn/assets/photo-demo/photo4.jpg')
+    name: 'zihao', portrait: IMAGE.load('https://pandadb.conodata.cn/assets/photo-demo/photo4.jpg')
   }),
   (p01)-[:WORKS_AT]->(:Organization {id: 'repo-event-demo-research', name: '研发组'}),
   (p02)-[:WORKS_AT]->(:Organization {id: 'repo-event-demo-data', name: '数据组'})

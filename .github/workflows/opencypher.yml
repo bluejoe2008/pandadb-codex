@@ -1,0 +1,32 @@
+name: openCypher compatibility
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: sbt/setup-sbt@v1
+      - name: Regression tests and official TCK
+        run: >-
+          sbt -Dsbt.override.build.repos=true
+          -Dsbt.repository.config=project/repositories
+          test
+          'Test / runMain pandadb.OpenCypherAudit --check src/test/resources/opencypher-supported.txt'
+      - name: Preserve compatibility reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencypher-m23-results
+          path: target/opencypher/

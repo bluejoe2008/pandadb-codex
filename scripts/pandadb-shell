@@ -11,7 +11,9 @@ if ! build_output=$(sbt -batch -Dsbt.log.noformat=true -Dsbt.override.build.repo
   printf '%s\n' "$build_output" >&2
   exit 1
 fi
-classpath=$(printf '%s\n' "$build_output" | awk '/^\/.*\/classes(:|$)/ { print; exit }')
+classpath=$(printf '%s\n' "$build_output" | awk -v root="$PWD/target/" '
+  index($0, root) == 1 && /\/classes(:|$)/ { print; exit }
+')
 if [[ -z "$classpath" ]]; then
   printf '%s\n' "$build_output" >&2
   exit 1

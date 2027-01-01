@@ -44,6 +44,8 @@ def main():
     detector = cv2.FaceDetectorYN.create(sys.argv[1], "", (320, 320), 0.85, 0.3, 5000)
     recognizer = cv2.FaceRecognizerSF.create(sys.argv[2], "")
     source, output = sys.stdin.buffer, sys.stdout.buffer
+    output.write(struct.pack(">I", 0x50444246))
+    output.flush()
     while header := source.read(4):
         size, = struct.unpack(">I", header)
         data = read_exact(source, size)

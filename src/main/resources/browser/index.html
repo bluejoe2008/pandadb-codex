@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PandaDB Browser</title>
+  <link rel="stylesheet" href="browser.css">
+  <script src="browser.js" defer></script>
+</head>
+<body data-read-only="false">
+  <header class="topbar">
+    <div class="brand"><strong>PandaDB</strong><span>Browser</span></div>
+    <div class="topbar-tools">
+      <span class="local"><span class="dot"></span><span id="browser-mode">本地查询</span></span>
+      <label class="theme-control" for="browser-theme">显示风格
+        <select id="browser-theme">
+          <option value="light">浅灰</option>
+          <option value="dark">深色</option>
+          <option value="blue">蓝灰</option>
+        </select>
+      </label>
+    </div>
+  </header>
+  <main class="workspace">
+    <form id="query-form" class="panel editor">
+      <div class="panel-bar">
+        <label for="query">Cypher 查询</label>
+        <div class="example-list" aria-label="查询示例">
+          <button type="button" id="quick-example" data-query="RETURN 1 AS connected">连接测试</button>
+          <button type="button" data-query="MATCH (n) RETURN n LIMIT 10">浏览节点</button>
+          <button type="button" id="photo-example" data-query="<!-- blob-example-query -->"{{blob-example-attributes}}>示例 BLOB</button>
+        </div>
+      </div>
+      <textarea id="query" rows="5" spellcheck="false" placeholder="MATCH (n) RETURN n LIMIT 10"></textarea>
+      <div class="editor-footer">
+        <div class="editor-tools">
+          <span><kbd>Ctrl</kbd> + <kbd>Enter</kbd></span>
+          <span id="example-binding" class="quiet" hidden><span id="example-parameters" role="status"></span>
+            <button id="clear-example" type="button">清除</button></span>
+        </div>
+        <button id="run" class="primary" type="submit">运行查询</button>
+      </div>
+    </form>
+
+    <section class="panel capability-panel" aria-label="实例支持的类型和关系">
+      <div class="capability-group">
+        <h2 id="built-in-types-title">内置扩展类型</h2>
+        <ul class="capability-list" aria-labelledby="built-in-types-title"><!-- built-in-types --></ul>
+      </div>
+      <div class="capability-group">
+        <h2 id="extended-types-title">扩展属性类型</h2>
+        <ul class="capability-list" aria-labelledby="extended-types-title"><!-- extended-types --></ul>
+      </div>
+      <div class="capability-group">
+        <h2 id="derived-relationships-title">推导关系</h2>
+        <ul class="capability-list" aria-labelledby="derived-relationships-title"><!-- derived-relationships --></ul>
+      </div>
+    </section>
+
+    <div class="results-layout">
+      <section class="panel results" aria-labelledby="result-title">
+        <div class="panel-bar"><h1 id="result-title">查询结果</h1><span id="result-summary" class="quiet"></span></div>
+        <p id="status" class="empty" role="status" aria-live="polite">运行查询后在此查看结果。</p>
+        <div class="table-scroll" id="results" hidden></div>
+      </section>
+      <aside class="panel inspector" aria-label="属性预览">
+        <div id="preview-tabs" class="preview-tabs" role="tablist" aria-label="按属性类型预览"></div>
+        <div id="inspector-body"></div>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,7 +1,8 @@
 package pandadb
 
 import java.io.{BufferedInputStream, BufferedOutputStream, ByteArrayOutputStream, DataInputStream, DataOutputStream, EOFException, IOException}
-import java.net.{InetSocketAddress, ServerSocket, Socket}
+import java.net.{InetSocketAddress, Socket}
+import java.nio.channels.ServerSocketChannel
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import java.util.concurrent.{ConcurrentHashMap, RejectedExecutionException, SynchronousQueue, ThreadPoolExecutor, TimeUnit}
@@ -12,7 +13,7 @@ import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
 private[pandadb] final class BoltServer(config: BoltConfig, store: Storage, engine: QueryEngine) extends AutoCloseable:
-  private val listener = new ServerSocket()
+  private val listener = ServerSocketChannel.open().socket()
   listener.bind(new InetSocketAddress(config.host, config.port))
   val port: Int = listener.getLocalPort
   private val address = s"${if config.host.getHostAddress.contains(":") then s"[${config.host.getHostAddress}]" else config.host.getHostAddress}:$port"
@@ -57,6 +58,7 @@ private[pandadb] final class BoltServer(config: BoltConfig, store: Storage, engi
   private final class Session(socket: Socket, id: String):
     private val in = new DataInputStream(new BufferedInputStream(socket.getInputStream))
     private val out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream))
+    private lazy val largeRecords = new BoltRecordWriter(socket.getChannel)
     private val maxMessageSize = 64 * 1024 * 1024
     private val version44 = 0x00000404
     private val version51 = 0x00000105
@@ -138,6 +140,11 @@ private[pandadb] final class BoltServer(config: BoltConfig, store: Storage, engi
       body.toByteArray
 
     private def send(message: Structure): Unit =
+      if message.tag == 0x71 then
+        val size = BoltRecordWriter.largeBinarySize(message)
+        if size > 0 then
+          largeRecords.send(message, size)
+          return
       val payload = PackStream.encode(message)
       var offset = 0
       while offset < payload.length do
@@ -226,7 +233,8 @@ private[pandadb] final class BoltServer(config: BoltConfig, store: Storage, engi
         if tx.isEmpty then
           require(!statement.writes || !settings.get("mode").contains("r"), "write in a read-only transaction")
           tx = Some(store.begin(writable = statement.writes))
-        val result = engine.execute(tx.get, statement, parameters.asInstanceOf[Map[String, Any]])
+        val bindings = parameters.asInstanceOf[Map[String, Any]].view.mapValues(NativeValues.decodeParameter).toMap
+        val result = engine.execute(tx.get, statement, bindings)
         val queryType = if !statement.writes then "r" else if result.fields.isEmpty then "w" else "rw"
         lastCursor += 1
         cursors.update(lastCursor, Cursor(result, queryType))
@@ -254,10 +262,13 @@ private[pandadb] final class BoltServer(config: BoltConfig, store: Storage, engi
       case _ => throw IllegalArgumentException(f"unsupported Bolt message 0x${message.tag}%02x")
 
     private def versioned(value: Any): Any =
-      if version == version44 then value
-      else value match
+      value match
+        case dt: java.time.ZonedDateTime if version == version44 => NativeValues.encodeDateTime(dt, legacy = true)
+        case Structure(tag, fields) if version == version44 => Structure(tag, fields.map(versioned))
         case Structure(0x4e, fields) =>
           Structure(0x4e, fields :+ fields(0).toString)
+        case Structure(0x50, fields) => Structure(0x50, fields.map(versioned))
+        case Structure(0x72, fields) => Structure(0x72, fields :+ fields(0).toString)
         case Structure(0x52, fields) =>
           Structure(0x52, fields ++ fields.take(3).map(_.toString))
         case sequence: Vector[?] => sequence.map(versioned)
@@ -277,9 +288,13 @@ private[pandadb] final class BoltServer(config: BoltConfig, store: Storage, engi
       if until < cursor.result.rows.size then success(Map("has_more" -> true))
       else
         cursors.remove(id)
-        if !explicit then
+        val metrics = if explicit then Map.empty[String, Long]
+        else
           tx.get.commit()
+          val measured = tx.get.queryMetrics
           clear()
+          measured
         val summary = Map("type" -> cursor.queryType, "db" -> database, "t_last" -> 0L)
         val withStats = if cursor.result.stats.isEmpty then summary else summary.updated("stats", cursor.result.stats)
-        success(cursor.result.plan.fold(withStats)(plan => withStats.updated("plan", plan)))
+        val withMetrics = if metrics.isEmpty then withStats else withStats.updated("pandadb_metrics", metrics)
+        success(cursor.result.plan.fold(withMetrics)(plan => withMetrics.updated("plan", plan)))

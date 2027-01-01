@@ -1,15 +1,9 @@
 """Insert original photographs, then query a derived relationship over Bolt."""
 import argparse
 import os
-from pathlib import Path
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 from neo4j import GraphDatabase
-
-
-def image_url(value):
-    return value if urlsplit(value).scheme else Path(value).resolve().as_uri()
 
 
 def connect(uri):
@@ -20,8 +14,8 @@ def connect(uri):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("portrait", type=image_url, help="Reference image URL or server-readable path")
-    parser.add_argument("meeting_photo", type=image_url, help="Meeting photo URL or server-readable path")
+    parser.add_argument("portrait", help="Reference image URL or path relative to the server import directory")
+    parser.add_argument("meeting_photo", help="Meeting photo URL or path relative to the server import directory")
     parser.add_argument("--name", default="张敏")
     parser.add_argument("--uri", default="bolt://127.0.0.1:7687")
     args = parser.parse_args()
@@ -32,9 +26,9 @@ def main():
     with connect(args.uri) as driver, driver.session() as session:
         session.run(
             """
-            CREATE (p:Person {id:$person, name:$name, portrait:blob($portrait)})
+            CREATE (p:Person {id:$person, name:$name, portrait:BLOB.load($portrait)})
                    -[:WORKS_AT]->(:Organization {id:$organization}),
-                   (:Event {id:$event, image:blob($image)})
+                   (:Event {id:$event, image:BLOB.load($image)})
             """,
             person=person,
             name=args.name,
@@ -47,7 +41,7 @@ def main():
             """
             MATCH (a:Event {id:$event}), (p:Person {id:$person})
             RETURN p.name AS name,
-                   EXISTS { MATCH (a)-[:DEPICTS]->(p) } AS appears
+                   EXISTS { MATCH (a)-[:CONTAINS]->(p) } AS appears
             """,
             event=event,
             person=person,
@@ -55,7 +49,7 @@ def main():
         print(record.data())
         names = session.run(
             """
-            MATCH (:Event {id:$event})-[:DEPICTS]->(p:Person)
+            MATCH (:Event {id:$event})-[:CONTAINS]->(p:Person)
                   -[:WORKS_AT]->(:Organization {id:$organization})
             RETURN DISTINCT p.name AS name
             """,

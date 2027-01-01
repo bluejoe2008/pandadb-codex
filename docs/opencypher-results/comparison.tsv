@@ -1,0 +1,4 @@
+metric	total	baseline_passed	current_passed	baseline_percent	current_percent
+Positive parsing	3201	1762	3201	55.05	100.00
+Positive execution	3201	624	3192	19.49	99.72
+Expected errors	695	0	695	0.00	100.00

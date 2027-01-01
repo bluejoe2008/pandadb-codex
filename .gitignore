@@ -8,4 +8,5 @@ data/
 blob-import/
 imports/
 /website/
+/external-plugins/
 *.log

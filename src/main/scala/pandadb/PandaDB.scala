@@ -21,13 +21,13 @@ object PandaDB:
         case (name, _: BlobValue) if !referenced(name) => ()
         case (name, BlobUrl(url)) =>
           bindings(name) = url
-          expressions(name) = s"blob(${parameter(name)})"
+          expressions(name) = s"BLOB.load(${parameter(name)})"
         case (name, BlobContent(content, mimeType)) =>
           val mimeName = mimeNames.find(candidate => !usedNames(candidate)).get
           usedNames += mimeName
           bindings(mimeName) = mimeType
           bindings(name) = content.clone()
-          expressions(name) = s"blob(${parameter(mimeName)}, ${parameter(name)})"
+          expressions(name) = s"BLOB.bytes(${parameter(mimeName)}, ${parameter(name)})"
         case (name, value) => bindings(name) = driverValue(value)
       }
 

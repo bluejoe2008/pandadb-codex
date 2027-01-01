@@ -3,11 +3,10 @@ package pandadb
 import java.io.{ByteArrayOutputStream, IOException, InputStream}
 import java.net.{InetAddress, URI, URLConnection}
 import java.nio.channels.Channels
-import java.nio.file.{Files, LinkOption, NoSuchFileException, OpenOption, Path, SecureDirectoryStream, StandardOpenOption}
+import java.nio.file.{Files, LinkOption, OpenOption, Path, SecureDirectoryStream, StandardOpenOption}
 import java.nio.file.attribute.BasicFileAttributeView
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import java.util.regex.Pattern
 import org.apache.hc.client5.http.classic.methods.HttpGet
 import org.apache.hc.client5.http.config.ConnectionConfig
 import org.apache.hc.client5.http.impl.InMemoryDnsResolver
@@ -15,13 +14,14 @@ import org.apache.hc.client5.http.impl.classic.HttpClients
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder
 import org.apache.hc.core5.http.HttpHost
 import org.apache.hc.core5.util.Timeout
+import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 sealed trait BlobValue
 
 object BlobValue:
   def apply(url: String): BlobValue =
-    require(url != null && url.nonEmpty, "BLOB path or URL must be a nonempty string")
+    require(url != null && url.nonEmpty, "BLOB path must be a nonempty string")
     BlobUrl(url)
 
   def apply(mimeType: String, bytes: Array[Byte]): BlobValue =
@@ -34,7 +34,7 @@ object BlobValue:
 
 private[pandadb] final case class BlobUrl(url: String) extends BlobValue
 
-private[pandadb] sealed trait ResolvedBlob:
+private[pandadb] sealed trait ResolvedBlob extends pandadb.spi.BinaryAsset:
   def mimeType: String
   def size: Int
 
@@ -67,14 +67,11 @@ private[pandadb] object BlobOrigin:
 
 private[pandadb] final case class BlobSources(
     importDirectory: Path = Path.of("blob-import"),
-    allowedFilePaths: Vector[Path] = Vector.empty,
-    httpOrigins: Set[BlobOrigin] = Set.empty,
-    storageDirectory: Option[Path] = None
+    storageDirectory: Option[Path] = None,
+    httpOrigins: Set[BlobOrigin] = Set.empty
 )
 
 private[pandadb] object BlobLoader:
-  private val schemePrefix = Pattern.compile("^[a-zA-Z][a-zA-Z0-9+.-]*:")
-
   def isPublicAddress(address: InetAddress): Boolean =
     val octets = address.getAddress.map(_ & 0xff)
     val first = octets(0)
@@ -99,53 +96,40 @@ private[pandadb] final class BlobLoader(sources: BlobSources):
   def load(location: String, limit: Int): BlobContent =
     require(location.nonEmpty, "BLOB path or URL must be a nonempty string")
     try
-      if !BlobLoader.schemePrefix.matcher(location).find() then
-        require(!location.startsWith("//") && !location.startsWith("\\\\"), "expected a local BLOB path")
-        fromFile(Path.of(location), limit)
-      else
-        val uri = try URI.create(location)
-        catch case _: IllegalArgumentException => throw IllegalArgumentException("invalid BLOB URL")
-        uri.getScheme.toLowerCase(Locale.ROOT) match
-          case "file" => fromFile(fileUrlPath(uri), limit)
-          case "http" | "https" => fromHttp(uri, limit)
-          case _ => throw IllegalArgumentException("blob() accepts local paths and file, http and https URLs")
+      if location.regionMatches(true, 0, "https://", 0, 8) ||
+          location.regionMatches(true, 0, "http://", 0, 7) then fromHttp(URI.create(location), limit)
+      else fromFile(relativePath(location), limit)
     catch
       case ex: IOException => throw IllegalArgumentException("BLOB source could not be read", ex)
 
-  private def fileUrlPath(uri: URI): Path =
-    require(!uri.isOpaque && uri.getRawQuery == null && uri.getRawFragment == null,
-      "file BLOB URLs may not contain a query or fragment")
-    val authority = Option(uri.getRawAuthority)
-    require(authority.forall(value => value == "." || value.equalsIgnoreCase("localhost")),
-      "expected a local file URL")
-    val value = uri.getPath
-    require(value.startsWith("/") && !value.startsWith("//"), "invalid file BLOB URL path")
-    if authority.contains(".") then
-      val relative = Path.of(value.substring(1))
-      require(!relative.isAbsolute && relative.toString.nonEmpty, "file://./ requires a relative file path")
-      relative
-    else Path.of(new URI("file", null, value, null))
-
   private def fromFile(path: Path, limit: Int): BlobContent =
-    require(sources.allowedFilePaths.nonEmpty, "no local file paths are allowed for blob()")
-    val relative = !path.isAbsolute
-    val base = sources.importDirectory
-    val file = (if relative then base.resolve(path) else path).toRealPath()
-    require(!relative || file.startsWith(base.toRealPath()), "relative BLOB path is outside blob_sources.import_dir")
+    val base = sources.importDirectory.toRealPath()
+    val file = base.resolve(path)
     require(!sources.storageDirectory.exists(directory => file.startsWith(directory.toRealPath())),
       "BLOB cannot read PandaDB graph storage")
-    require(sources.allowedFilePaths.exists { allowed =>
-      try file.startsWith(allowed.toRealPath())
-      catch case _: NoSuchFileException => false
-    }, "BLOB path is outside blob_sources.allowed_file_paths")
     val content = Using.resource(Files.newDirectoryStream(file.getRoot)) {
       case root: SecureDirectoryStream[Path] => readLocalFile(root, file, 0, limit)
       case _ => throw IllegalArgumentException("local BLOB imports require a filesystem with secure directory access")
     }
-    val detected = Option(Files.probeContentType(file))
-    BlobContent(content, mimeType(detected, file.toString))
+    BlobContent(content, mimeType(Option(Files.probeContentType(file)), file.toString))
 
-  // Walk from an open root without following links that may have changed since toRealPath.
+  private def relativePath(location: String): Path =
+    val raw =
+      if location.startsWith("file://./") then
+        val uri = URI.create(location)
+        require(uri.getRawQuery == null && uri.getRawFragment == null,
+          "file BLOB URLs may not contain a query or fragment")
+        uri.getPath.stripPrefix("/")
+      else location
+    require(!raw.contains(':') && !raw.contains('\\'), "BLOB.load() requires a relative path in blob_sources.import_dir")
+    val path = Path.of(raw)
+    require(!path.isAbsolute, "BLOB.load() requires a relative path in blob_sources.import_dir")
+    require(!path.iterator().asScala.exists(_.toString == ".."), "BLOB path is outside blob_sources.import_dir")
+    val normalized = path.normalize()
+    require(normalized.toString.nonEmpty, "BLOB path must identify a regular file")
+    normalized
+
+  // Anchor every directory and the final file without following symbolic links.
   private def readLocalFile(parent: SecureDirectoryStream[Path], file: Path, index: Int, limit: Int): Array[Byte] =
     require(index < file.getNameCount, "BLOB path must identify a regular file")
     val name = file.getName(index)

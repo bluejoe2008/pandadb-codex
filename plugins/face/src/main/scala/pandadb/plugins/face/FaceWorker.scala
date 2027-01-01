@@ -1,20 +1,20 @@
-package pandadb
+package pandadb.plugins.face
 
 import java.io.{BufferedInputStream, BufferedOutputStream, DataInputStream, DataOutputStream, IOException}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.security.MessageDigest
 import java.util.HexFormat
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{Callable, Executors, TimeUnit}
 import scala.util.Using
 
-private[pandadb] trait FaceModel extends AutoCloseable:
+trait FaceModel extends AutoCloseable:
   def version: String
   def extract(image: Array[Byte]): Vector[Vector[Double]]
   override def close(): Unit = ()
 
-private[pandadb] final class OpenCvFaces(config: FaceConfig) extends FaceModel:
-  private val code = Using.resource(getClass.getResourceAsStream("/face_worker.py"))(_.readAllBytes())
+private final class OpenCvFaces(config: FaceConfig) extends FaceModel:
+  private val code = Using.resource(getClass.getResourceAsStream("/pandadb-face-worker.py"))(_.readAllBytes())
 
   private def digest(d: MessageDigest, path: Path): Unit =
     Using.resource(Files.newInputStream(path)) { file =>
@@ -42,6 +42,22 @@ private[pandadb] final class OpenCvFaces(config: FaceConfig) extends FaceModel:
     worker = Some(process)
     input = new DataInputStream(new BufferedInputStream(process.getInputStream))
     output = new DataOutputStream(new BufferedOutputStream(process.getOutputStream))
+
+    val startup = Executors.newSingleThreadExecutor()
+    try
+      val ready = startup.submit(new Callable[Int]:
+        override def call(): Int = input.readInt()
+      ).get(20, TimeUnit.SECONDS)
+      require(ready == 0x50444246, "face_match worker did not load its models")
+    catch
+      case ex: Exception =>
+        close()
+        throw IllegalStateException("face_match could not load the configured OpenCV models", ex)
+    finally startup.shutdownNow()
+
+  def prepare(): Unit = synchronized {
+    if worker.isEmpty then start()
+  }
 
   override def extract(image: Array[Byte]): Vector[Vector[Double]] = synchronized {
     require(image.nonEmpty, "empty image")
@@ -72,27 +88,4 @@ private[pandadb] final class OpenCvFaces(config: FaceConfig) extends FaceModel:
     worker = None
   }
 
-private[pandadb] final class DerivedRelations(rules: Vector[RelationRule], model: Option[FaceModel]):
-  private val byName = rules.map(rule => rule.name -> rule).toMap
-  def rule(name: String): Option[RelationRule] = byName.get(name)
-  def all: Vector[RelationRule] = rules
-
-  def matches(tx: Storage#Tx, rule: RelationRule, from: Node, to: Node): Boolean =
-    if !from.labels.contains(rule.from.label) || !to.labels.contains(rule.to.label) then false
-    else
-      (from.properties.get(rule.from.property), to.properties.get(rule.to.property)) match
-        case (Some(photo: BlobRef), Some(portrait: BlobRef))
-            if photo.mimeType.startsWith("image/") && portrait.mimeType.startsWith("image/") =>
-          val extractor = model.getOrElse(throw IllegalStateException("missing face model"))
-          val faces = tx.features(photo, extractor.version)(extractor.extract(tx.blob(photo)))
-          faces.nonEmpty && {
-            val references = tx.features(portrait, extractor.version)(extractor.extract(tx.blob(portrait)))
-            references match
-              case Vector(reference) =>
-                faces.exists { vector =>
-                  vector.size == reference.size &&
-                    vector.iterator.zip(reference).map((left, right) => left * right).sum >= rule.threshold
-                }
-              case _ => false
-          }
-        case _ => false
+private final case class FaceConfig(python: String, detector: Path, recognizer: Path)
