@@ -9,7 +9,8 @@ private[pandadb] final case class BoundRelation(
   def to: Endpoint = rule.to
   def name: String = rule.name
 
-private[pandadb] final class DerivedRelations(rules: Vector[RelationRule], plugins: Plugins = Plugins.empty):
+private[pandadb] final class DerivedRelations(rules: Vector[RelationRule], plugins: Plugins = Plugins.empty, extracted: Vector[ExtractedProperty] = Vector.empty):
+  val properties = new DerivedProperties(extracted, plugins)
   val all: Vector[BoundRelation] = rules.map { rule =>
     val provider = plugins.relationshipProviders.getOrElse(rule.provider,
       throw IllegalArgumentException(s"relationship ${rule.name} requires plugin rule ${rule.provider}"))
@@ -30,13 +31,14 @@ private[pandadb] final class DerivedRelations(rules: Vector[RelationRule], plugi
 
   def named(name: String): Vector[BoundRelation] = byName.getOrElse(name, Vector.empty)
 
-  def matches(context: ValueContext, binding: BoundRelation, from: Node, to: Node): Boolean =
+  def matches(context: ValueContext, binding: BoundRelation, from: Node, to: Node, read: (Node, String) => Any): Boolean =
     def operands(candidate: BoundRelation): Option[(Any, Any)] =
-      for
-        left <- from.properties.get(candidate.from.property)
-        right <- to.properties.get(candidate.to.property)
-        if from.labels.contains(candidate.from.label) && to.labels.contains(candidate.to.label)
-        if candidate.provider.fromTypes(ValueKind.of(left)) && candidate.provider.toTypes(ValueKind.of(right))
+      if !from.labels.contains(candidate.from.label) || !to.labels.contains(candidate.to.label) then None
+      else for
+        left <- Option(read(from, candidate.from.property))
+        if candidate.provider.fromTypes(ValueKind.of(left))
+        right <- Option(read(to, candidate.to.property))
+        if candidate.provider.toTypes(ValueKind.of(right))
       yield (left, right)
 
     operands(binding).exists { (left, right) =>

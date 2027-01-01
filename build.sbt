@@ -40,7 +40,7 @@ def distributionSettings(id: String) = Seq(
     val provider = IO.read(resources / "META-INF/services/pandadb.spi.PluginProvider").trim
     val manifest = outputDir / "pandadb-plugin.yaml"
     IO.write(manifest, s"id: $id\nversion: '$pluginVersion'\nprovider: $provider\n")
-    val files = Seq("logo.png", "README.md", "README_zh.md").map(name => (distribution / name) -> name)
+    val files = (Seq("README.md", "README_zh.md") ++ Seq("logo.png").filter(name => (distribution / name).isFile)).map(name => (distribution / name) -> name)
     val jars = (jar +: dependencies).map(file => file -> s"lib/${file.getName}")
     val destination = outputDir / s"pandadb-$id-$pluginVersion.zip"
     val zipEpoch = java.time.Instant.parse("1980-01-01T00:00:00Z").toEpochMilli
@@ -73,3 +73,7 @@ lazy val root = (project in file("."))
   .aggregate(pluginApi, dnaPlugin, imagePlugin, chemistryPlugin, facePlugin)
   .dependsOn(pluginApi, dnaPlugin % "runtime->compile", imagePlugin % "runtime->compile",
     chemistryPlugin % "runtime->compile", facePlugin % "test->compile;runtime->compile")
+
+// Optional package. Only an installed ZIP brings the OCR runtime into a server.
+lazy val platePlugin = project.in(file("plugins/plate")).dependsOn(pluginApi)
+  .settings(name := "pandadb-plate-plugin").settings(distributionSettings("plate_recognition"))

@@ -46,7 +46,7 @@ sbt -Dsbt.override.build.repos=true -Dsbt.repository.config=project/repositories
 
 独立启动时，通过 `PANDADB_URI`、`PANDADB_USER` 和 `PANDADB_PASSWORD` 设置 Bolt 连接，用法与 Shell 相同。每次运行一条 Cypher 语句，可以点击按钮或按 Ctrl+Enter（macOS 上为 Command+Enter）。结果表格最多显示 100 行，支持展开节点和关系属性。点击扩展属性值可打开对应的预览标签。BLOB 和 IMAGE 支持原文件预览与下载。CHEM 显示二维分子结构图和 SMILES 摘要，DNA 显示序列摘要和长度。从节点或关系打开 BLOB 时，预览读取属性的当前值。预览链接有时效。
 
-随 PandaDB 启动的 Browser 在查询编辑器下方列出 `BLOB` 等内置扩展类型、扩展属性类型和已配置的推导关系。鼠标悬停或键盘聚焦名称可预览描述和 Cypher 示例。点击或轻触名称可保持说明框打开，按 Escape 可关闭。点击「填入查询框」可将示例放进编辑器，确认后再运行。可以通过 `schema.relationships[].description` 自定义关系说明。
+随 PandaDB 启动的 Browser 在查询编辑器下方列出 `BLOB` 等内置扩展类型、扩展属性类型、推导属性和推导关系。鼠标悬停或键盘聚焦名称可预览描述和 Cypher 示例。点击或轻触名称可保持说明框打开，按 Escape 可关闭。点击「填入查询框」可将示例放进编辑器，确认后再运行。可以通过 `schema.relationships[].description` 自定义关系说明。
 
 Browser 默认采用浅灰风格，也可以在页眉切换到深色或蓝灰。所选风格保存在当前浏览器中。
 
@@ -201,15 +201,37 @@ RETURN localdatetime({date: day, time: start}) AS observed, location, location.s
 
 这些值可存为节点或关系属性，也可存为同类型列表。空间点列表中的点须使用相同的坐标参考系统。Bolt 4.4 和 5.1 使用 Neo4j 原生类型结构收发参数和结果。在 Java 中可通过 Neo4j 驱动直接传入 `LocalDate`、`LocalTime`、`LocalDateTime` 或 `Values.point(...)`。
 
+## 推导属性
+
+管理员可以将一个已存储的节点属性绑定到提取器。查询直接通过属性名访问计算结果。以车牌识别为例，先按[安装说明](plugins/plate/distribution/README_zh.md)准备模型并安装可选的 `plate_recognition` 包，再将以下内容合并到现有 `schema` 并重启服务。
+
+```yaml
+schema:
+  extracted_properties:
+    - name: plates
+      from: TrafficEvent.photo
+      extractor: plate_recognition
+      options: {threshold: 0.8}
+```
+
+```cypher
+MATCH (e:TrafficEvent) RETURN e.plates;
+MATCH (e:TrafficEvent)
+UNWIND e.plates AS number
+MATCH (v:Vehicle {plate: number})
+RETURN e.location, v.plate;
+```
+
+`e.plates` 和 `e['plates']` 只读，访问时才执行提取。`RETURN e`、`keys(e)`、`properties(e)` 仅返回已存属性。车牌列表可用于 `WHERE v.plate IN e.plates`。上面的 `UNWIND` 写法可利用 `Vehicle.plate` 上已有的等值索引，避免逐辆匹配。参见[提取器开发及缓存说明](docs/plugins_zh.md#extractors)。
+
 ## 推导关系
 
 插件构造函数使用公开类型名作为命名空间，例如 `CHEM.smiles('CCO')`、`IMAGE.load('photo.jpg')` 和 `DNA.text('ACGT')`。
 
-PandaDB 启动时加载发现的所有插件。将要禁用的插件 ID 加入 `plugins.disabled`，默认是空列表。每条推导关系绑定判定器 ID 和两个 `Label.property` 端点。禁用插件时，移除依赖其判定器的推导关系定义。
+PandaDB 启动时加载发现的所有插件。`plugins.directory` 指定外部插件目录，`plugins.settings` 提供各插件的参数。每条推导关系绑定判定器 ID 和两个 `Label.property` 端点。
 
 ```yaml
 plugins:
-  disabled: []
   settings:
     face_match:
       python: .venv/bin/python

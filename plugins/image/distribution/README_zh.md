@@ -12,7 +12,7 @@
 sbt 'run plugins install pandadb.yaml ./pandadb-image-VERSION.zip'
 ```
 
-PandaDB 默认加载已安装的插件。如果该插件的 ID 在 `plugins.disabled` 中，先移除该 ID。将以下设置合并到服务端使用的 YAML 文件，再重启 PandaDB。
+PandaDB 启动时自动加载发现的所有插件。将以下设置合并到服务端使用的 YAML 文件，再重启 PandaDB。
 
 ```yaml
 plugins:

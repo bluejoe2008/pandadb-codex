@@ -26,7 +26,7 @@ private[pandadb] object BrowserServer:
     parameters = Map("data" -> "PandaDB Browser preview".getBytes(UTF_8)))
   final case class Capability(name: String, usages: Vector[Usage])
   final case class Capabilities(
-      builtInTypes: Vector[Capability], extendedTypes: Vector[Capability], relationships: Vector[Capability]
+      builtInTypes: Vector[Capability], extendedTypes: Vector[Capability], relationships: Vector[Capability], properties: Vector[Capability] = Vector.empty
   )
 
   def capabilities(relations: DerivedRelations, plugins: Plugins, readOnly: Boolean): Capabilities =
@@ -55,7 +55,13 @@ private[pandadb] object BrowserServer:
       rule.name -> Usage(s"$description 此查询从已有节点中查找匹配的关系。", example)
     }
     val relationships = alternatives.groupMap(_._1)(_._2).toVector.sortBy(_._1).map(Capability.apply)
-    Capabilities(builtInTypes, extendedTypes, relationships)
+    val properties = relations.properties.all.map { binding =>
+      val prop = binding.rule
+      val description = prop.description.getOrElse(s"${prop.from.label}.${prop.from.property} → ${prop.name}。 ${binding.provider.description}")
+      val example = s"MATCH (n:${cypherName(prop.from.label)}) RETURN n.${cypherName(prop.name)} LIMIT 10;"
+      prop.name -> Usage(description, example)
+    }.groupMap(_._1)(_._2).toVector.sortBy(_._1).map(Capability.apply)
+    Capabilities(builtInTypes, extendedTypes, relationships, properties)
 
   private def cypherName(value: String): String =
     if value.matches("[A-Za-z_][A-Za-z_0-9]*") then value
@@ -102,7 +108,7 @@ private[pandadb] final class BrowserServer(
   private val json = new ObjectMapper()
   private val types = TypeSystem.getDefault()
   private val parameterizedExamples = if readOnly then Vector.empty else
-    val usages = capabilities.toVector.flatMap(info => info.builtInTypes ++ info.extendedTypes ++ info.relationships)
+    val usages = capabilities.toVector.flatMap(info => info.builtInTypes ++ info.extendedTypes ++ info.properties ++ info.relationships)
       .flatMap(_.usages)
     (BrowserServer.blobExample +: usages).filter(usage => usage.parameters.nonEmpty && usage.prerequisite.isEmpty).distinct
   private val assets = Map(
@@ -197,6 +203,8 @@ private[pandadb] final class BrowserServer(
         capabilityList(capabilities.map(_.builtInTypes), "built-in-type", "暂无内置扩展类型"))
       .replace("<!-- extended-types -->",
         capabilityList(capabilities.map(_.extendedTypes), "extended-type", "暂无已加载的扩展属性类型"))
+      .replace("<!-- derived-properties -->",
+        capabilityList(capabilities.map(_.properties), "derived-property", "未配置推导属性"))
       .replace("<!-- derived-relationships -->",
         capabilityList(capabilities.map(_.relationships), "derived-relationship", "未配置推导关系"))
       .getBytes(UTF_8)

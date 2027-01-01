@@ -89,6 +89,28 @@ private[pandadb] final class QueryEngine(
           case _: BlobContent => compute
           case _ => throw IllegalArgumentException("unknown plugin BLOB handle")
 
+    private val derived = relations.properties
+    private lazy val extracted = mutable.Map.empty[(Long, String), Any]
+
+    private def property(node: Node, name: String): Any =
+      if !derived.contains(name) then return nodeProps(node).getOrElse(name, null)
+      def resolve(): Any =
+        val current = if tx.writable then tx.node(node.id).getOrElse(deleted) else node
+        val stored = current.properties
+        derived.binding(current.labels, name) match
+          case None => stored.getOrElse(name, null)
+          case Some(binding) =>
+            require(!stored.contains(name), s"stored property conflicts with derived property: $name")
+            stored.get(binding.rule.from.property) match
+              case None => null
+              case Some(input) => binding.read(input, context, tx)
+      // Read transactions have a fixed snapshot. Writes can replace a source or change its labels.
+      if tx.writable then resolve() else extracted.getOrElseUpdate(node.id -> name, resolve())
+
+    private def writable(value: GraphElement, name: String): Unit = value match
+      case node: Node if derived.contains(name) => derived.writable(nodeLabels(node), name)
+      case _ => ()
+
     private def stat(name: String, amount: Int = 1): Unit = stats.update(name, stats(name) + amount)
 
     def execute(statement: Statement, initial: Row = Map.empty): QueryResult =
@@ -222,6 +244,7 @@ private[pandadb] final class QueryEngine(
           case value: GraphElement =>
             val updated = update match
               case Update.Property(key, expr) =>
+                writable(value, key)
                 val changed = tx.set(value, key, evaluate(expr, current))
                 stat("properties-set")
                 changed
@@ -229,6 +252,7 @@ private[pandadb] final class QueryEngine(
                 case n: Node =>
                   val before = nodeLabels(n)
                   val changed = tx.changeLabels(n.id, names, remove)
+                  derived.checkLabels(changed.labels, changed.properties)
                   val delta = math.abs(changed.labels.size - before.size)
                   if delta > 0 then stat(if remove then "labels-removed" else "labels-added", delta)
                   changed
@@ -242,6 +266,7 @@ private[pandadb] final class QueryEngine(
                   case m: Map[?, ?] => m.asInstanceOf[Map[String, Any]]
                   case _ => throw IllegalArgumentException("expected a property map, node or relationship")
                 val removed = if merge then Set.empty[String] else properties(value).keySet.toSet -- assignments.keySet
+                assignments.keysIterator.foreach(writable(value, _))
                 removed.foreach(k => tx.set(value, k, null))
                 assignments.foreach((k, v) => tx.set(value, k, v))
                 val count = removed.size + assignments.size
@@ -283,7 +308,7 @@ private[pandadb] final class QueryEngine(
             (arg == Expr.Star || node.variable.exists(name => arg == Expr.Variable(name))) =>
         nodeEquality(node.variable.getOrElse(""), node.properties, where)
           .filterNot { (property, value) =>
-            node.labels.nonEmpty && node.properties.contains(property) &&
+            derived.contains(property) || node.labels.nonEmpty && node.properties.contains(property) &&
               property == "id" && (value.isInstanceOf[String] || value.isInstanceOf[Boolean])
           }
           .map { (property, value) =>
@@ -372,11 +397,11 @@ private[pandadb] final class QueryEngine(
             .filter(bound => condition.forall(predicate(_, bound)))
             .map(bound => mapping.fold(bound(variable))(evaluate(_, bound))).toVector
       case Expr.Index(base, key) =>
-        val value = evaluate(base, row) match
-          case node: Node => nodeProps(node)
-          case edge: Edge => edgeProps(edge)
-          case other => other
-        CypherValues.index(value, evaluate(key, row))
+        (evaluate(base, row), evaluate(key, row)) match
+          case (node: Node, name: String) => property(node, name)
+          case (node: Node, k) => CypherValues.index(nodeProps(node), k)
+          case (edge: Edge, k) => CypherValues.index(edgeProps(edge), k)
+          case (other, k) => CypherValues.index(other, k)
       case Expr.Slice(base, start, end) =>
         CypherValues.slice(evaluate(base, row), start.map(evaluate(_, row)), end.map(evaluate(_, row)))
       case Expr.Case(input, alternatives, default) =>
@@ -401,7 +426,7 @@ private[pandadb] final class QueryEngine(
           previous = next
         if failed then false else if unknown then null else true
       case Expr.Property(base, name) => evaluate(base, row) match
-        case node: Node => nodeProps(node).getOrElse(name, null)
+        case node: Node => property(node, name)
         case edge: Edge => edgeProps(edge).getOrElse(name, null)
         case blob: ResolvedBlob => blob.metadata.getOrElse(name, null)
         case typed: TypedValue => plugins.findType(typed).flatMap(_.preview(typed).get(name)).orNull
@@ -891,6 +916,7 @@ private[pandadb] final class QueryEngine(
             row -> node
           case Some(_) => throw IllegalArgumentException("bound CREATE endpoint must be a node")
           case None =>
+            derived.checkLabels(pattern.labels, pattern.properties)
             val node = tx.createNode(pattern.labels, evaluateProperties(pattern.properties, row))
             stat("nodes-created")
             if node.labels.nonEmpty then stat("labels-added", node.labels.size)
@@ -1019,7 +1045,7 @@ private[pandadb] final class QueryEngine(
           boundValue(expr).map(name -> _)
         }
         val candidates = id.map("id" -> _).iterator ++ inline ++ nodeEquality(vertex.key, Map.empty, where).iterator
-        candidates.flatMap { (property, value) =>
+        candidates.filterNot(pair => derived.contains(pair._1)).flatMap { (property, value) =>
           tx.propertyIndex(property, value).map(property -> _)
         }.nextOption()
 
@@ -1047,7 +1073,8 @@ private[pandadb] final class QueryEngine(
     private def vertexAllowed(vertex: Vertex, node: Node, row: Row, idChecked: Boolean = false): Boolean =
       vertex.labels.forall(node.labels.contains) && vertex.properties.forall { (key, expr) =>
         (idChecked && key == "id") ||
-          node.properties.get(key).exists(value => comparison(value, "=", evaluate(expr, row)) == true)
+          (if derived.contains(key) then comparison(property(node, key), "=", evaluate(expr, row)) == true
+           else node.properties.get(key).exists(value => comparison(value, "=", evaluate(expr, row)) == true))
       }
 
     private final case class Trail(row: Row, walk: Walk, used: Set[Long])
@@ -1130,7 +1157,7 @@ private[pandadb] final class QueryEngine(
           bindings.iterator.flatMap { rule =>
             candidates(from, row, Some(rule.from)).flatMap { a =>
               candidates(to, row, Some(rule.to)).flatMap { b =>
-                pair(a, b).iterator.filter(_ => relations.matches(context, rule, a, b)).map { extended =>
+                pair(a, b).iterator.filter(_ => relations.matches(context, rule, a, b, property)).map { extended =>
                   val edgeId = syntheticIds.getOrElseUpdate((rule.name, a.id, b.id), -1L - syntheticIds.size)
                   extended -> Edge(edgeId, a.id, b.id, rule.name, Map.empty, derived = true)
                 }

@@ -27,6 +27,8 @@ private[pandadb] final class Plugins private (
     name -> (codec, methods)
   }
   require(previewImages.keySet.subsetOf(constructors.keySet), "preview image registered for an unloaded property type")
+  val extractors: Map[String, PropertyExtractor] =
+    unique(contributions.flatMap(_.extractors), _.id, "property extractor")
   val relationshipProviders: Map[String, RelationshipProvider] =
     unique(contributions.flatMap(_.relationships), _.id, "relationship provider")
 
@@ -82,7 +84,7 @@ private[pandadb] object Plugins:
     require(renderers.map(_.typeName).distinct.size == renderers.size, "duplicate property preview image renderer")
     renderers.map(image => image.typeName -> image).toMap
 
-  def load(config: PluginConfig): Plugins =
+  def load(config: PluginConfig, parent: ClassLoader = classOf[PluginProvider].getClassLoader): Plugins =
     val directory = config.directory.getOrElse(PluginPackages.defaultDirectory(config.base))
     config.directory.foreach(path => require(Files.isDirectory(path), s"plugin directory does not exist or is not a directory: $path"))
     val looseJars = if Files.isDirectory(directory) then
@@ -93,7 +95,6 @@ private[pandadb] object Plugins:
       }
     else Vector.empty
     val packages = new PluginPackages(directory)
-    val parent = classOf[PluginProvider].getClassLoader
     // Managed packages share the SPI and Scala runtime, and resolve implementation classes from their own JARs.
     val packageParent = new ClassLoader(ClassLoader.getPlatformClassLoader):
       override protected def loadClass(name: String, resolve: Boolean): Class[?] =
@@ -109,9 +110,9 @@ private[pandadb] object Plugins:
     try
       val discovered = discover(if looseJars.isEmpty then parent else pluginLoader(looseJars, parent)).groupBy(_.id)
       val available = discovered.keySet ++ packages.ids()
-      val unknownSettings = config.settings.keySet -- available -- config.disabled
+      val unknownSettings = config.settings.keySet -- available
       require(unknownSettings.isEmpty, s"settings supplied for an unknown plugin: ${unknownSettings.toVector.sorted.mkString(", ")}")
-      val enabled = (available -- config.disabled).toVector.sorted.map { id =>
+      val providers = available.toVector.sorted.map { id =>
         val existing = discovered.getOrElse(id, Vector.empty)
         packages.find(id) match
           case Some(installed) =>
@@ -126,10 +127,10 @@ private[pandadb] object Plugins:
             case Vector() => throw IllegalArgumentException(s"plugin package disappeared during startup: $id")
             case _ => throw IllegalArgumentException(s"duplicate plugin provider: $id")
       }
-      enabled.foreach { provider =>
+      providers.foreach { provider =>
         opened += provider.open(PluginSettings(config.base, config.settings.getOrElse(provider.id, Map.empty)))
       }
-      new Plugins(opened.toVector, previewImages(enabled), loaders.toVector)
+      new Plugins(opened.toVector, previewImages(providers), loaders.toVector)
     catch
       case NonFatal(ex) =>
         opened.reverseIterator.foreach { plugin =>

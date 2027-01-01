@@ -12,7 +12,7 @@ Run from the PandaDB project directory, replacing `VERSION` with the version in 
 sbt 'run plugins install pandadb.yaml ./pandadb-image-VERSION.zip'
 ```
 
-PandaDB loads installed plugins by default. Remove this plugin ID from `plugins.disabled` if it is listed. Merge these settings into the YAML file used by the server, then restart PandaDB.
+PandaDB automatically loads all discovered plugins at startup. Merge these settings into the YAML file used by the server, then restart PandaDB.
 
 ```yaml
 plugins:

@@ -20,7 +20,7 @@ python3 -m venv .venv
 sbt 'run fetch-models'
 ```
 
-PandaDB loads installed plugins by default. Remove this plugin ID from `plugins.disabled` if it is listed. Merge these settings into the YAML file used by the server, then restart PandaDB.
+PandaDB automatically loads all discovered plugins at startup. Merge these settings into the YAML file used by the server, then restart PandaDB.
 
 ```yaml
 plugins:

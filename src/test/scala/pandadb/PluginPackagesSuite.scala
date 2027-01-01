@@ -12,6 +12,15 @@ import pandadb.spi.PluginProvider
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
+// Simulate a distribution without the optional external Python and ONNX dependencies.
+private[pandadb] object TestPluginClasspath extends ClassLoader(classOf[PluginProvider].getClassLoader):
+  override def getResources(name: String): java.util.Enumeration[java.net.URL] =
+    val resources = super.getResources(name)
+    if name != "META-INF/services/pandadb.spi.PluginProvider" then resources
+    else resources.asScala.filterNot { url =>
+      Using.resource(scala.io.Source.fromURL(url, "UTF-8"))(_.getLines().exists(_.trim == "pandadb.plugins.face.FaceMatchPlugin"))
+    }.asJavaEnumeration
+
 class PluginPackagesSuite extends munit.FunSuite:
   private val provider = "external.ManagedProvider"
   private val pluginId = "managed_test"
@@ -46,7 +55,7 @@ class PluginPackagesSuite extends munit.FunSuite:
          |public class $simpleName implements PluginProvider {
          |  static {
          |    if (!Boolean.getBoolean("pandadb.test.load-managed-provider")) {
-         |      throw new IllegalStateException("provider initialized before it was enabled");
+         |      throw new IllegalStateException("provider initialized before startup");
          |    }
          |  }
          |  public String id() { return "$id"; }
@@ -89,22 +98,18 @@ class PluginPackagesSuite extends munit.FunSuite:
       interceptMessage[IllegalArgumentException](s"requirement failed: plugin already installed: $pluginId") {
         packages.install(archive.toString)
       }
-      val serverConfig = Files.writeString(directory.resolve("server.yaml"), "plugins:\n  disabled: [face_match]\n")
+      val serverConfig = Files.writeString(directory.resolve("server.yaml"), "{}")
       val plugins = Configuration.load(serverConfig).plugins
-      val disabled = plugins.copy(disabled = plugins.disabled + pluginId, settings = Map(pluginId -> Map("ignored" -> true)))
-      Using.resource(Plugins.load(disabled)) { loaded =>
-        assertEquals(loaded.propertyTypes.map(_.name).toSet, Set("CHEM", "DNA", "IMAGE"))
-      }
       assert(!Files.exists(directory.resolve("provider-opened")))
       val key = "pandadb.test.load-managed-provider"
       System.setProperty(key, "true")
-      try Using.resource(Plugins.load(plugins))(_ => ())
+      try Using.resource(Plugins.load(plugins, TestPluginClasspath))(_ => ())
       finally System.clearProperty(key)
       assertEquals(Files.readString(directory.resolve("provider-opened")), "yes")
       assert(cli("uninstall", config, pluginId).contains(s"Uninstalled $pluginId"))
       assertEquals(packages.list(), Vector.empty)
       Files.delete(directory.resolve("provider-opened"))
-      Using.resource(Plugins.load(plugins))(_ => ())
+      Using.resource(Plugins.load(plugins, TestPluginClasspath))(_ => ())
       assert(!Files.exists(directory.resolve("provider-opened")))
 
       val explicitConfig = Files.writeString(directory.resolve("explicit.yaml"), "plugins:\n  directory: extensions\n")
@@ -134,9 +139,9 @@ class PluginPackagesSuite extends munit.FunSuite:
   test("a managed ZIP with branding and usage docs takes precedence over the bundled provider") {
     withDirectory { directory =>
       val config = Files.writeString(directory.resolve("pandadb.yaml"),
-        "plugins:\n  disabled: [chemistry, dna, face_match]\n")
+        "{}")
       val settings = Configuration.load(config).plugins
-      Using.resource(Plugins.load(settings))(plugins => assertEquals(plugins.propertyTypes.map(_.name), Vector("IMAGE")))
+      Using.resource(Plugins.load(settings, TestPluginClasspath))(plugins => assertEquals(plugins.propertyTypes.map(_.name).toSet, Set("IMAGE", "CHEM", "DNA")))
       val packageProvider = "pandadb.plugins.image.ImagePlugin"
       val archive = Files.write(directory.resolve("image.zip"), zip(
         "pandadb-plugin.yaml" -> s"id: image\nversion: '1.0.0'\nprovider: $packageProvider\n".getBytes(UTF_8),
@@ -148,38 +153,43 @@ class PluginPackagesSuite extends munit.FunSuite:
       assertEquals(packages.install(archive.toString).id, "image")
       val key = "pandadb.test.load-managed-provider"
       System.setProperty(key, "true")
-      try Using.resource(Plugins.load(settings))(plugins => assertEquals(plugins.propertyTypes, Vector.empty))
+      try Using.resource(Plugins.load(settings, TestPluginClasspath))(plugins => assertEquals(plugins.propertyTypes.map(_.name).toSet, Set("CHEM", "DNA")))
       finally System.clearProperty(key)
       assertEquals(Files.readString(directory.resolve("provider-opened")), "yes")
       packages.uninstall("image")
-      Using.resource(Plugins.load(settings))(plugins => assertEquals(plugins.propertyTypes.map(_.name), Vector("IMAGE")))
+      Using.resource(Plugins.load(settings, TestPluginClasspath))(plugins => assertEquals(plugins.propertyTypes.map(_.name).toSet, Set("IMAGE", "CHEM", "DNA")))
     }
   }
 
-  test("discovery starts loose providers unless listed in plugins.disabled") {
+  test("discovery starts loose providers on every startup without configuration") {
     withDirectory { directory =>
       val extensions = Files.createDirectory(directory.resolve("external-plugins"))
       Files.write(extensions.resolve("provider.jar"), providerJar(directory))
-      val config = Files.writeString(directory.resolve("pandadb.yaml"), "plugins:\n  disabled: [face_match]\n")
+      val config = Files.writeString(directory.resolve("pandadb.yaml"), "{}")
       val settings = Configuration.load(config).plugins
       val opened = directory.resolve("provider-opened")
       val key = "pandadb.test.load-managed-provider"
       System.setProperty(key, "true")
       try
-        Using.resource(Plugins.load(settings))(_ => ())
+        Using.resource(Plugins.load(settings, TestPluginClasspath))(_ => ())
         assertEquals(Files.readString(opened), "yes")
         Files.delete(opened)
-        Using.resource(Plugins.load(settings.copy(disabled = settings.disabled + pluginId)))(_ => ())
-        assert(!Files.exists(opened))
+        Using.resource(Plugins.load(settings, TestPluginClasspath))(_ => ())
+        assertEquals(Files.readString(opened), "yes")
       finally System.clearProperty(key)
     }
   }
 
-  test("plugins.disabled defaults to an empty set and replaces the activation list") {
+  test("plugin configuration accepts only directory and settings") {
     withDirectory { directory =>
       val path = Files.writeString(directory.resolve("pandadb.yaml"), "{}")
-      assertEquals(Configuration.load(path).plugins.disabled, Set.empty[String])
-      for invalid <- Vector("disabled: face_match", "disabled: [face_match, face_match]", "enabled: [image]") do
+      val config = Configuration.load(path).plugins
+      assertEquals(config.directory, None)
+      assert(config.settings.isEmpty)
+      intercept[IllegalArgumentException] {
+        Plugins.load(config.copy(settings = Map("absent" -> Map.empty)))
+      }
+      for invalid <- Vector("disabled: []", "disabled: [image]", "enabled: []", "enabled: [image]") do
         Files.writeString(path, s"plugins:\n  $invalid\n")
         intercept[IllegalArgumentException](Configuration.load(path))
         intercept[IllegalArgumentException](Configuration.localPluginsDirectory(path))

@@ -111,7 +111,7 @@ object Main:
     Runtime.getRuntime.addShutdownHook(hook)
     try Using.resource(Plugins.load(config.plugins)) { plugins =>
         Using.resource(new Storage(config.directory, config.maxBlobBytes, config.indexedProperties)) { storage =>
-          val relations = new DerivedRelations(config.rules, plugins)
+          val relations = new DerivedRelations(config.rules, plugins, config.extracted)
           val query = new QueryEngine(relations, config.blobSources, plugins)
           Using.Manager { use =>
             val server = use(new BoltServer(config.bolt, storage, query))

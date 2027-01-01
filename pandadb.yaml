@@ -18,7 +18,6 @@ browser:
   port: 8891
 
 plugins:
-  disabled: []
   settings:
     face_match:
       python: .venv/bin/python
@@ -26,6 +25,12 @@ plugins:
       recognizer: models/face_recognition_sface_2021dec.onnx
 
 schema:
+  # Optional example after installing plate_recognition and preparing its models:
+  # extracted_properties:
+  #   - name: plates
+  #     from: TrafficEvent.photo
+  #     extractor: plate_recognition
+  #     options: {threshold: 0.8}
   # indexes:
   #   - property: segment
   relationships:

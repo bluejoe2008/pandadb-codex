@@ -28,9 +28,9 @@ sbt 'run plugins install pandadb.yaml https://example.org/releases/my-plugin.zip
 sbt 'run plugins uninstall pandadb.yaml my_plugin'
 ```
 
-使用与 `serve` 相同的配置文件。命令读取 `plugins.directory`，相对路径以配置文件所在目录为基准，默认为同目录下的 `external-plugins/`。`list` 显示由工具管理的 ZIP 插件的 ID、版本和实现类。PandaDB 默认加载发现的所有插件，`plugins.disabled` 默认是空列表。列入该列表的插件不启动，对应的参数会被忽略。同一个插件 ID 有多种来源时，ZIP 包优先于服务类路径中的实现或手动放置的 JAR。ZIP 插件与服务共用 SPI 和 Scala 运行时，从各自的 JAR 加载实现依赖。安装过程只检查插件包及实现类声明，无需运行插件代码。请从可信来源安装插件，因为启用后插件将在服务端进程中运行。
+使用与 `serve` 相同的配置文件。命令读取 `plugins.directory`，相对路径以配置文件所在目录为基准，默认为同目录下的 `external-plugins/`。`list` 显示由工具管理的 ZIP 插件的 ID、版本和实现类。PandaDB 启动时自动加载发现的所有插件。`plugins` 仅接受 `directory` 和 `settings`。若 `settings` 包含未知插件 ID，启动会失败。同一个插件 ID 有多种来源时，ZIP 包优先于服务类路径中的实现或手动放置的 JAR。ZIP 插件与服务共用 SPI 和 Scala 运行时，从各自的 JAR 加载实现依赖。安装过程只检查插件包及实现类声明，无需运行插件代码。请从可信来源安装插件，因为插件将在服务端进程中运行。
 
-禁用插件时，移除依赖其判定器的推导关系定义。如果服务已加载要卸载的 ZIP 插件，请先停止服务。卸载后若插件已无可用实现，移除对应的参数和推导关系定义。如果还有同 ID 的其他实现，PandaDB 下次启动时会默认加载它。卸载会删除 ZIP 安装的文件，数据库内容保留原样。解码和匹配已卸载类型的属性值时，需要相应的兼容插件。在旧版本仍处于安装状态时，工具会拒绝安装相同 ID 的插件。
+如果服务已加载要卸载的 ZIP 插件，请先停止服务。卸载后若插件已无可用实现，移除对应的参数和推导关系定义。如果还有同 ID 的其他实现，PandaDB 下次启动时会默认加载它。卸载会删除 ZIP 安装的文件，数据库内容保留原样。解码和匹配已卸载类型的属性值时，需要相应的兼容插件。在旧版本仍处于安装状态时，工具会拒绝安装相同 ID 的插件。
 
 ZIP 根目录包含 `pandadb-plugin.yaml`，一个或多个 JAR 直接放在 `lib/` 中。根目录还可选放置最大 512 KiB 的 `logo.png`、各自最大 64 KiB 的 `README.md` 和 `README_zh.md`。
 
@@ -98,3 +98,20 @@ MATCH (m:Molecule) WHERE m.structure =~ 'CO' RETURN m.structure;
 - Browser 按服务端配置展示已加载的类型和关系，并为每种扩展属性类型提供预览标签。独立运行的 Browser 会根据结果中出现的类型添加标签。两种模式均支持类型摘要和 IMAGE 原始字节预览。插件还可通过 `PluginProvider.previewImages` 注册 `PropertyPreviewImage`，选择预览摘要中的一个文本字段作为 PNG 渲染器的输入。Browser 在用户选中值时请求结构图，生成的图片是临时数据，不写入数据库。独立 Browser 从类路径加载这些渲染器。相似度和包含关系目前直接判断候选项，尚未使用向量或序列索引。
 
 运行 `sbt test` 检查 Bolt 和 Browser 接口。如果本机具备随项目配置的 Python 环境和两个模型文件，测试也会执行真实模型用例。
+
+<a id="extractors"></a>
+## 推导属性与提取器
+
+在 `PluginProvider.open` 返回的 `Plugin.extractors` 中注册 `PropertyExtractor`。用 `META-INF/services/pandadb.spi.PluginProvider` 声明入口。插件提供唯一的 `id`、`description`、非空的 `sourceTypes` 和 `version`。类型名采用 `ValueKind.of` 的结果，例如 `STRING`、`BLOB` 或 `media.image`。`bind(options)` 在启动时校验选项并返回无副作用的 `(Any, ValueContext) => Any`。结果允许 null、String、Boolean、Long、Double 及由这些值组成的 Vector 或字符串键 Map。
+
+`schema.extracted_properties` 的每项包含 `name`、`from: Label.property`、`extractor`，可选 `options` 和 `description`。标签和目标名称共同确定绑定。源必须是已存节点属性。不能覆盖 `id`、创建推导属性索引、在同一标签上串联提取器或定义同名属性。多个标签匹配同名绑定、已有同名存储值或直接写入推导属性时会报错。源不存在或类型不匹配返回 null。推导关系可读取推导属性作为端点。
+
+只读查询按节点和属性名复用结果。对于 BLOB 以及保留数据库原件的扩展类型，计算结果还会保存在 `storage.path` 内，跨事务和重启复用。缓存键包含原件 ID、提取器 ID、版本和选项，扩展类型还包含编码版本及载荷摘要。更换原件、版本或参数后使用新的缓存键，删除原件的最后一个引用时清理其缓存。改变算法或模型时必须更新 `version`。普通标量源不会持久化提取结果。
+
+参见[完整车牌插件](../plugins/plate/src/main/scala/pandadb/plugins/plate/PlatePlugin.scala)和[安装、配置与查询示例](../plugins/plate/distribution/README_zh.md)。可通过下列命令执行真实模型测试，测试图片来自 HyperLPR 项目，仅保存在本地测试目录。
+
+```sh
+sh plugins/plate/prepare.sh target/plate-test
+curl -fsSL https://raw.githubusercontent.com/szad670401/HyperLPR/9307450f7b7915be18f23a539ec05b41fe6629f4/resource/images/test_img.jpg -o target/plate-test/test.jpg
+PANDADB_PLATE_FIXTURE=target/plate-test sbt 'platePlugin/pluginZip' 'testOnly pandadb.DerivedPropertySuite'
+```

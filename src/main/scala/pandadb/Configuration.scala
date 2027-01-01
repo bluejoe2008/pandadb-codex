@@ -10,12 +10,15 @@ import scala.util.Try
 import scala.util.Using
 
 private[pandadb] final case class Endpoint(label: String, property: String)
+private[pandadb] final case class ExtractedProperty(
+    name: String, from: Endpoint, extractor: String, options: Map[String, Any] = Map.empty, description: Option[String] = None
+)
 private[pandadb] final case class RelationRule(
     name: String, from: Endpoint, to: Endpoint, provider: String,
     options: Map[String, Any] = Map.empty, description: Option[String] = None
 )
 private[pandadb] final case class PluginConfig(
-    base: Path, directory: Option[Path], disabled: Set[String], settings: Map[String, Map[String, Any]]
+    base: Path, directory: Option[Path], settings: Map[String, Map[String, Any]]
 )
 private[pandadb] final case class BoltConfig(
     host: InetAddress, port: Int, user: Option[String] = None, password: Option[String] = None
@@ -32,7 +35,7 @@ private[pandadb] object BrowserConfig:
 
 private[pandadb] final case class Configuration(
     directory: Path, maxBlobBytes: Int, bolt: BoltConfig, rules: Vector[RelationRule],
-    plugins: PluginConfig, blobSources: BlobSources, browser: BrowserConfig, indexedProperties: Set[String]
+    plugins: PluginConfig, blobSources: BlobSources, browser: BrowserConfig, indexedProperties: Set[String], extracted: Vector[ExtractedProperty] = Vector.empty
 )
 
 private[pandadb] object Configuration:
@@ -43,25 +46,15 @@ private[pandadb] object Configuration:
 
   private def pluginConfig(root: Map[String, Any], base: Path): PluginConfig =
     val values = root.get("plugins").map(section(_, "plugins")).getOrElse(Map.empty)
-    val unknown = values.keySet -- Set("directory", "disabled", "settings")
+    val unknown = values.keySet -- Set("directory", "settings")
     require(unknown.isEmpty, s"unknown plugins setting: ${unknown.toVector.sorted.mkString(", ")}")
     val directory = values.get("directory").map {
       case path: String if path.nonEmpty => base.resolve(path).normalize()
       case _ => throw IllegalArgumentException("plugins.directory must be a nonempty string")
     }
-    val disabled = values.get("disabled").map[Set[String]] {
-      case list: java.util.List[?] =>
-        val ids = list.asScala.toVector.map {
-          case id: String if !id.isBlank => id
-          case _ => throw IllegalArgumentException("plugins.disabled must contain plugin IDs")
-        }
-        require(ids.distinct.size == ids.size, "duplicate IDs in plugins.disabled")
-        ids.toSet
-      case _ => throw IllegalArgumentException("plugins.disabled must be a list")
-    }.getOrElse(Set.empty[String])
     val settings = values.get("settings").map(section(_, "plugins.settings")).getOrElse(Map.empty)
       .map { (id, options) => id -> section(options, id) }
-    PluginConfig(base, directory, disabled, settings)
+    PluginConfig(base, directory, settings)
 
   private def read(path: Path): Map[String, Any] =
     Using.resource(Files.newInputStream(path))(yamlMapping(_, "configuration"))
@@ -100,7 +93,7 @@ private[pandadb] object Configuration:
 
     def endpoint(value: String): Endpoint = value.split("\\.", -1) match
       case Array(label, property) if label.nonEmpty && property.nonEmpty => Endpoint(label, property)
-      case _ => throw IllegalArgumentException("relationship endpoints use Label.property")
+      case _ => throw IllegalArgumentException("schema endpoints use Label.property")
 
     fields(root, Set("storage", "bolt", "browser", "plugins", "schema", "blob_sources"), "root")
     val storage = optional(root, "storage")
@@ -135,7 +128,7 @@ private[pandadb] object Configuration:
         throw IllegalArgumentException("browser.host must be an IP address or '*'")))
 
     val schema = optional(root, "schema")
-    fields(schema, Set("relationships", "indexes"), "schema")
+    fields(schema, Set("relationships", "indexes", "extracted_properties"), "schema")
     val indexedProperties = schema.get("indexes").map {
       case list: java.util.List[?] =>
         val properties = list.asScala.toVector.map { value =>
@@ -149,6 +142,16 @@ private[pandadb] object Configuration:
         properties.toSet
       case _ => throw IllegalArgumentException("schema.indexes must be a list")
     }.getOrElse(Set.empty[String])
+    val extracted = schema.get("extracted_properties").map {
+      case list: java.util.List[?] => list.asScala.toVector.map { value =>
+        val item = section(value, "extracted property")
+        fields(item, Set("name", "from", "extractor", "options", "description"), "extracted property")
+        ExtractedProperty(text(item, "name"), endpoint(text(item, "from")), text(item, "extractor"),
+          optional(item, "options"), item.get("description").map(_ => text(item, "description")))
+      }
+      case _ => throw IllegalArgumentException("schema.extracted_properties must be a list")
+    }.getOrElse(Vector.empty)
+    require(!extracted.exists(e => indexedProperties(e.name)), "derived properties cannot be indexed")
     val rules = schema.get("relationships").map {
       case list: java.util.List[?] =>
         list.asScala.toVector.map { value =>
@@ -169,7 +172,7 @@ private[pandadb] object Configuration:
       BlobSources(importDirectory, Some(storageDirectory), httpOrigins),
       BrowserConfig(browserFlag(browser, "enabled"), browserHost,
         integer(browser, "port", 8891, 0, 65535), browserFlag(browser, "read_only")),
-      indexedProperties
+      indexedProperties, extracted
     )
 
   private def section(value: Any, name: String): Map[String, Any] = value match

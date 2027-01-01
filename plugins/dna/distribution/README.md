@@ -12,7 +12,7 @@ Run from the PandaDB project directory, replacing `VERSION` with the version in 
 sbt 'run plugins install pandadb.yaml ./pandadb-dna-VERSION.zip'
 ```
 
-PandaDB loads installed plugins by default. Remove this plugin ID from `plugins.disabled` if it is listed. Merge these settings into the YAML file used by the server, then restart PandaDB.
+PandaDB automatically loads all discovered plugins at startup. Merge these settings into the YAML file used by the server, then restart PandaDB.
 
 ```yaml
 schema:
@@ -25,7 +25,7 @@ schema:
 
 ## Cypher example
 
-The accepted bases are A, C, G, T and N. The relationship definition is needed for graph traversal. The `=~` example works with only the plugin enabled.
+The accepted bases are A, C, G, T and N. The relationship definition is needed for graph traversal. The `=~` example works without a relationship definition.
 
 ```cypher
 RETURN DNA.text('ACGTTACG') =~ 'GTT' AS containsMotif;

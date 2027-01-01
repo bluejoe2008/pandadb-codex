@@ -46,7 +46,7 @@ sbt -Dsbt.override.build.repos=true -Dsbt.repository.config=project/repositories
 
 The separate Browser uses `PANDADB_URI`, `PANDADB_USER` and `PANDADB_PASSWORD` for Bolt, as the Shell does. Run one Cypher statement at a time with the button or Ctrl+Enter (Command+Enter on macOS). The result table expands node and relationship properties and displays up to 100 rows. Select an extended property value to open its preview tab. BLOB and IMAGE retain original-file previews and downloads. CHEM displays a two-dimensional molecular structure next to its SMILES summary, and DNA displays the sequence summary and length. A BLOB opened from a node or relationship uses the property's current value. Preview links are temporary.
 
-The integrated Browser lists built-in extension types such as `BLOB`, extended property types, and configured derived relationships below the query editor. Hover or focus a name to preview its description and Cypher examples. Click or tap the name to keep the panel open, or press Escape to close it. The example button fills the editor for review before running the query. A relationship can supply custom text in `schema.relationships[].description`.
+The integrated Browser lists built-in extension types such as `BLOB`, extended property types, derived properties and derived relationships below the query editor. Hover or focus a name to preview its description and Cypher examples. Click or tap the name to keep the panel open, or press Escape to close it. The example button fills the editor for review before running the query. A relationship can supply custom text in `schema.relationships[].description`.
 
 The Browser starts in light gray. The theme selector also offers dark and blue-gray styles and remembers the choice in the browser.
 
@@ -201,15 +201,37 @@ RETURN localdatetime({date: day, time: start}) AS observed, location, location.s
 
 Store these values on nodes and relationships, including homogeneous lists. All points in a property list must use the same CRS. Bolt 4.4 and 5.1 use the Neo4j native value structures for parameters and results. In Java, bind `LocalDate`, `LocalTime`, `LocalDateTime`, or `Values.point(...)` directly with the Neo4j driver.
 
+## Derived properties
+
+An administrator can bind a stored node property to an extractor. Queries read the result by name. For license plate recognition, [prepare the models and install the optional package](plugins/plate/distribution/README.md) for `plate_recognition`, merge the following entries into the existing `schema` and restart the server.
+
+```yaml
+schema:
+  extracted_properties:
+    - name: plates
+      from: TrafficEvent.photo
+      extractor: plate_recognition
+      options: {threshold: 0.8}
+```
+
+```cypher
+MATCH (e:TrafficEvent) RETURN e.plates;
+MATCH (e:TrafficEvent)
+UNWIND e.plates AS number
+MATCH (v:Vehicle {plate: number})
+RETURN e.location, v.plate;
+```
+
+`e.plates` and `e['plates']` are read-only and evaluated on demand. `RETURN e`, `keys(e)` and `properties(e)` expose stored properties only. Use `WHERE v.plate IN e.plates` to test membership. The `UNWIND` form above can use an existing equality index on `Vehicle.plate` to avoid testing each vehicle. See [extractor development and caching](docs/plugins.md#extractors).
+
 ## Derived relationships
 
 Plugin constructors use the public type name as their namespace, for example `CHEM.smiles('CCO')`, `IMAGE.load('photo.jpg')` and `DNA.text('ACGT')`.
 
-PandaDB loads all discovered plugins at startup. Add plugin IDs to `plugins.disabled` to opt out. The list defaults to empty. Bind each derived relationship to a rule ID and two `Label.property` endpoints. When disabling a plugin, remove any derived relationship definitions that depend on its predicates.
+PandaDB loads all discovered plugins at startup. Use `plugins.directory` to locate external packages and `plugins.settings` for provider-specific options. Bind each derived relationship to a rule ID and two `Label.property` endpoints.
 
 ```yaml
 plugins:
-  disabled: []
   settings:
     face_match:
       python: .venv/bin/python

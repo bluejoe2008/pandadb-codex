@@ -58,6 +58,14 @@ trait PropertyType:
   def preview(value: TypedValue): Map[String, Any]
   def prepareMatch(pattern: Any, context: ValueContext): TypedValue => Boolean
 
+/** A deterministic, read-only projection of one stored property. Version includes model and logic revisions. */
+trait PropertyExtractor:
+  def id: String
+  def description: String
+  def sourceTypes: Set[String]
+  def version: String
+  def bind(options: Map[String, Any]): (Any, ValueContext) => Any
+
 trait RelationshipProvider:
   def id: String
   def description: String
@@ -79,5 +87,6 @@ trait PluginProvider:
 
 trait Plugin extends AutoCloseable:
   def propertyTypes: Vector[PropertyType] = Vector.empty
+  def extractors: Vector[PropertyExtractor] = Vector.empty
   def relationships: Vector[RelationshipProvider] = Vector.empty
   override def close(): Unit = ()

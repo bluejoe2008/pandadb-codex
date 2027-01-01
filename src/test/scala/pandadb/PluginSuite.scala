@@ -28,12 +28,13 @@ class PluginSuite extends munit.FunSuite:
       val openCvReady = Files.isExecutable(Path.of(".venv/bin/python")) &&
         Files.isRegularFile(Path.of("models/face_detection_yunet_2023mar.onnx")) &&
         Files.isRegularFile(Path.of("models/face_recognition_sface_2021dec.onnx"))
-      val pluginsConfig = if openCvReady then configuration.plugins else
-        configuration.plugins.copy(disabled = configuration.plugins.disabled + "face_match")
+      def loadPlugins(): Plugins =
+        if openCvReady then Plugins.load(configuration.plugins)
+        else Plugins.load(configuration.plugins, TestPluginClasspath)
       val rules = configuration.rules.filter(rule => openCvReady || rule.provider != "face_match")
 
       def withDatabase[A](run: (Session, BrowserServer) => A): A =
-        Using.resource(Plugins.load(pluginsConfig)) { plugins =>
+        Using.resource(loadPlugins()) { plugins =>
           assertEquals(plugins.propertyTypes.map(_.name).toSet, Set("IMAGE", "CHEM", "DNA"))
           val relations = new DerivedRelations(rules, plugins)
           val engine = new QueryEngine(relations, BlobSources(directory), plugins)
@@ -199,8 +200,7 @@ class PluginSuite extends munit.FunSuite:
           if example == logoExample then assertEquals(row.get(0).path("mimeType").asText(), "image/png")
       }
 
-      val discovery = configuration.plugins.copy(disabled = Set("image", "dna", "face_match"))
-      Using.resource(Plugins.load(discovery)) { plugins =>
+      Using.resource(loadPlugins()) { plugins =>
         val binding = rules.find(_.provider == "chem_substructure").get
         val error = intercept[IllegalArgumentException] {
           new DerivedRelations(Vector(binding, binding.copy(description = Some("duplicate"))), plugins)

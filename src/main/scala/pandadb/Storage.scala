@@ -210,7 +210,7 @@ private[pandadb] final class Storage(
     private var transactionTokens = initialTokens
     private val blobReferences = mutable.Map.empty[BlobRef, Long].withDefaultValue(0L)
     private val newBlobs = mutable.Set.empty[String]
-    private val featureMemo = mutable.Map.empty[String, Vector[Vector[Double]]]
+    private val featureMemo = mutable.Map.empty[String, Any]
     private var closed = false
     private var committed = false
 
@@ -770,11 +770,14 @@ private[pandadb] final class Storage(
       data
 
     def features(ref: BlobRef, model: String)(compute: => Vector[Vector[Double]]): Vector[Vector[Double]] =
-      val key = s"${ref.id}/$model"
+      cached(ref, model)(compute).asInstanceOf[Vector[Vector[Double]]]
+
+    def cached(ref: BlobRef, signature: String)(compute: => Any): Any =
+      val key = s"${ref.id}/$signature"
       featureMemo.getOrElseUpdate(key, {
-        val persisted = Option(database.get(columns("features"), text(key)))
+        val persisted = pending("features", text(key)).getOrElse(Option(database.get(columns("features"), text(key))))
         persisted match
-          case Some(value) => PackStream.decode(value).asInstanceOf[Vector[Vector[Double]]]
+          case Some(value) => PackStream.decode(value)
           case None =>
             val result = compute
             val encoded = PackStream.encode(result)

@@ -28,9 +28,9 @@ sbt 'run plugins install pandadb.yaml https://example.org/releases/my-plugin.zip
 sbt 'run plugins uninstall pandadb.yaml my_plugin'
 ```
 
-Use the same configuration file as `serve`. The commands read `plugins.directory`, relative to that file, and default to `external-plugins/` beside it. `list` shows the ID, version and provider for each managed ZIP package. PandaDB loads all discovered plugins unless their IDs are in `plugins.disabled`, which defaults to an empty list. Settings for disabled IDs are ignored. A managed ZIP takes precedence over a classpath or loose-JAR provider of the same ID. Managed packages share the server's SPI and Scala runtime and load their implementation dependencies from their own JARs. Installation checks the package and its provider declaration without running plugin code. Only install packages from sources you trust, since enabled plugins run in the server process.
+Use the same configuration file as `serve`. The commands read `plugins.directory`, relative to that file, and default to `external-plugins/` beside it. `list` shows the ID, version and provider for each managed ZIP package. PandaDB automatically loads all discovered plugins at startup. The `plugins` section accepts only `directory` and `settings`. Unknown plugin IDs in `settings` cause startup to fail. A managed ZIP takes precedence over a classpath or loose-JAR provider of the same ID. Managed packages share the server's SPI and Scala runtime and load their implementation dependencies from their own JARs. Installation checks the package and its provider declaration without running plugin code. Only install packages from sources you trust, since plugins run in the server process.
 
-When disabling a plugin, remove any derived relationship definitions that depend on its predicates. To uninstall a ZIP, stop the server before removing a package it has loaded. Remove settings and derived relationship definitions for plugins that are no longer available. If another provider with the same ID is present, PandaDB will load it by default at the next startup. Uninstall removes the ZIP's installed files and leaves database contents in place. Property values of the removed type require the corresponding compatible provider for decoding and matching. An installation with the same ID is rejected while the previous version is installed.
+To uninstall a ZIP, stop the server before removing a package it has loaded. Remove settings and derived relationship definitions for plugins that are no longer available. If another provider with the same ID is present, PandaDB will load it by default at the next startup. Uninstall removes the ZIP's installed files and leaves database contents in place. Property values of the removed type require the corresponding compatible provider for decoding and matching. An installation with the same ID is rejected while the previous version is installed.
 
 The ZIP contains a root `pandadb-plugin.yaml` and one or more JARs directly under `lib/`. It can also include a root `logo.png` up to 512 KiB and `README.md` and `README_zh.md` up to 64 KiB each.
 
@@ -98,3 +98,20 @@ The `=~` operator uses the left operand's type. Strings use Java regular express
 - Browser lists the loaded types and relationships using the server's configuration and provides a preview tab for each extended property type. A standalone Browser adds tabs for types encountered in results. Both can display summaries and preview the original bytes of an IMAGE. A plugin can additionally register a `PropertyPreviewImage` through `PluginProvider.previewImages`, using one text field from the type's preview summary as input to a PNG renderer. The Browser requests this diagram on selection. The generated image is temporary and is not written to the database. A standalone Browser locates these renderers on its classpath. Similarity and containment currently evaluate candidates without a vector or sequence index.
 
 Run `sbt test` for the Bolt and Browser contract checks. The real-model case additionally runs if the bundled Python environment and both model files are present.
+
+<a id="extractors"></a>
+## Derived properties and extractors
+
+Register a `PropertyExtractor` through `Plugin.extractors` in the plugin returned by `PluginProvider.open`. Declare the provider in `META-INF/services/pandadb.spi.PluginProvider`. Supply a unique `id`, a `description`, nonempty `sourceTypes` and a `version`. Use `ValueKind.of` identifiers such as `STRING`, `BLOB` or `media.image`. The `bind(options)` method validates options at startup and returns a side-effect-free `(Any, ValueContext) => Any`. Results may contain null, String, Boolean, Long, Double, Vector or string-keyed Map values.
+
+Each entry in `schema.extracted_properties` has a `name`, `from: Label.property` and `extractor`, with optional `options` and `description`. The label and target name identify a binding. The source must be a stored node property. The name `id` is reserved. Indexes on derived names, chained extractors on one label and duplicate definitions are rejected. Multiple matching labels, conflicting stored values and direct writes to a derived property raise errors. Missing or incompatible sources yield null. Derived relationships may use derived properties as endpoints.
+
+Read-only queries reuse results by node and property name. For BLOBs and extended values with database-owned originals, results also persist under `storage.path` across transactions and restarts. Keys include the original asset ID, extractor ID, version and options, plus the codec version and payload digest for extended values. Replacing the original, version or options selects a new key. Removing the final reference to an original clears its cached entries. Change `version` when the algorithm or model changes. Scalar inputs do not persist computed results.
+
+See the [complete plate plugin](../plugins/plate/src/main/scala/pandadb/plugins/plate/PlatePlugin.scala) and [installation, configuration and query examples](../plugins/plate/distribution/README.md). Run the real-model test with the commands below. The fixture from the HyperLPR project stays in the local test directory.
+
+```sh
+sh plugins/plate/prepare.sh target/plate-test
+curl -fsSL https://raw.githubusercontent.com/szad670401/HyperLPR/9307450f7b7915be18f23a539ec05b41fe6629f4/resource/images/test_img.jpg -o target/plate-test/test.jpg
+PANDADB_PLATE_FIXTURE=target/plate-test sbt 'platePlugin/pluginZip' 'testOnly pandadb.DerivedPropertySuite'
+```
